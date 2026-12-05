@@ -13,12 +13,13 @@ dependencies:
   flutter_localizations:
     sdk: flutter
   go_router: ^18.0.1
-  flutter_riverpod: ^3.1.0
-  riverpod_annotation: ^4.0.0
+  material_ui: ^1.5.0
+  flutter_riverpod: 3.1.0
+  riverpod_annotation: 4.0.0
   html: 0.15.6
   collection: ^1.19.1
   font_awesome_flutter: ^11.0.0
-  flex_color_scheme: ^8.3.1
+  flex_color_scheme: ^9.0.0
   extended_image: ^10.1.0
   flutter_avif_ios: ^3.1.0
   flutter_avif_platform_interface: ^3.1.0
@@ -110,7 +111,7 @@ dependencies:
   wakelock_plus: ^1.7.0
   m_extension_server:
     git:
-      url: https://github.com/kodjodevf/m_extension_server.git
+      url: https://github.com/mangayomi-forked/m_extension_server.git
   flutter_tts: ^4.2.5
   code_assets: ^2.0.0
   hooks: ^2.2.0
@@ -142,14 +143,12 @@ dev_dependencies:
   flutter_test:
     sdk: flutter
   build_runner: ^2.4.11
-  riverpod_generator: ^4.0.0
+  # riverpod_generator: the generated files are checked in, and its analyzer
+  # constraint cannot be satisfied alongside the isar generator any more.
   flutter_launcher_icons: ^0.14.3
-  isar_community_generator:
-    git:
-      url: https://github.com/kodjodevf/isar-community-generator.git
-      ref: v3
+  # isar_community_generator
   flutter_lints: ^6.0.0
-  freezed: ^3.0.0
+  freezed: ^4.0.3
   inno_bundle: ^0.9.0
   protoc_plugin: ^23.0.0
   # hive_generator:

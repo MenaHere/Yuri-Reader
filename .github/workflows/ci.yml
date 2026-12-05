@@ -14,6 +14,7 @@ on:
       - 'CHANGELOG.md'
       - 'README.md'
       - '.package/README.md'
+      - 'DESIGN.md'
 
 permissions:
   contents: read
@@ -43,17 +44,5 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Compose
-        run: ./.scripts/compose.sh
-
-      - name: Flutter pub get
-        working-directory: .build/app
-        run: flutter pub get
-
-      - name: Cargokit pub get
-        working-directory: .build/app
-        run: dart pub get --directory=rust_builder/cargokit/build_tool
-
-      - name: Flutter analyze
-        working-directory: .build/app
-        run: flutter analyze --no-fatal-infos --no-fatal-warnings
+      - name: Analyze
+        run: ./entry.sh analyze --no-fatal-infos --no-fatal-warnings

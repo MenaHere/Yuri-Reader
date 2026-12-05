@@ -17,6 +17,7 @@ on:
       - 'CHANGELOG.md'
       - 'README.md'
       - '.package/README.md'
+      - .github/workflows/upstream-sync.yml
   workflow_call:
     inputs:
       linux:
@@ -168,16 +169,13 @@ jobs:
           channel: stable
           cache: true
 
-      - name: Compose
-        run: ./.scripts/compose.sh
-
       - name: Resolve the Flatpak runtime's libraries
         run: |
           set -euo pipefail
           flatpak remote-add --user --if-not-exists flathub \
             https://dl.flathub.org/repo/flathub.flatpakrepo
           flatpak install --user -y --noninteractive flathub org.gnome.Platform//51
-          # Every soname the runtime provides. build.sh bundles the rest of
+          # Every soname the runtime provides. post_build.sh bundles the rest of
           # libmpv's closure, so nothing the runtime lacks can be missed and
           # nothing it provides is shadowed. The runtime's set is authoritative:
           # its libjpeg/.so.62 and libavcodec/.so.62 differ from the runner's
@@ -190,7 +188,7 @@ jobs:
           echo "FLATPAK_RUNTIME_LIBS=$RUNNER_TEMP/runtime-sonames.txt" >> "$GITHUB_ENV"
 
       - name: Build Linux
-        run: ./.scripts/build.sh linux
+        run: ./entry.sh build linux --release
 
       - name: Package Linux bundle
         run: |
@@ -250,16 +248,13 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Compose
-        run: ./.scripts/compose.sh
-
       - name: Build the signed APK
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: ./.scripts/build.sh android
+        run: ./entry.sh build apk --release
 
       - name: Rename the APK
         run: |

@@ -10,3 +10,4 @@ dart/android/key.properties
 *.jks
 *.keystore
 
+.build.lock

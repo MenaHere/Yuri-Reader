@@ -15,7 +15,7 @@
 # Env:   SRC=<upstream tree>    (default: <repo>/dart/vendor/mangayomi)
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="${SRC:-$ROOT/dart/vendor/mangayomi}"
 OUT="${1:-$ROOT/.build/app}"
 
@@ -54,6 +54,7 @@ find "$OUT" -type f \
   ! -path "$OUT/macos/*" \
   -print0 | xargs -0 sed -i \
     -e 's/rust_lib_mangayomi/rust_lib_yuri_reader/g' \
+    -e 's/com\.mangayomi\.forked/com.mena.yurireader/g' \
     -e 's/com\.kodjodevf\.mangayomi/com.mena.yurireader/g' \
     -e 's/mangayomi_rust/yuri_reader_rust/g' \
     -e 's/mangayomi/yurireader/g' \
@@ -67,8 +68,17 @@ sed -i -e 's/com\.kodjodevf\.mangayomi/com.mena.yurireader/g' \
   "$OUT/macos/Runner/Info.plist"
 
 # --- directory / file renames ----------------------------------------------
+# The package directory has been named both ways across upstream revisions.
+ANDROID_PKG=""
+for p in "com/kodjodevf/mangayomi" "com/mangayomi/forked"; do
+  if [ -d "$OUT/android/app/src/main/kotlin/$p" ]; then ANDROID_PKG="$p"; break; fi
+done
+if [ -z "$ANDROID_PKG" ]; then
+  echo "error: no known android package directory in the upstream tree" >&2
+  exit 1
+fi
 mkdir -p "$OUT/android/app/src/main/kotlin/com/mena"
-mv "$OUT/android/app/src/main/kotlin/com/kodjodevf/mangayomi" \
+mv "$OUT/android/app/src/main/kotlin/$ANDROID_PKG" \
    "$OUT/android/app/src/main/kotlin/com/mena/yurireader"
 mv "$OUT/linux/mangayomi.desktop" "$OUT/linux/yurireader.desktop"
 mv "$OUT/rust_builder/ios/rust_lib_mangayomi.podspec" \
@@ -78,6 +88,12 @@ mv "$OUT/rust_builder/macos/rust_lib_mangayomi.podspec" \
 
 # --- bridge custom files ---------------------------------------------------
 rsync -a --exclude vendor "$ROOT/dart/." "$OUT/"
+
+# Flutter 3.47 deprecated package:flutter/material.dart in favour of its own
+# package. The tree predates that move, and the SDK this builds with does not,
+# so the import is rewritten once here rather than in every file.
+find "$OUT" -name '*.dart' -print0 | xargs -0 sed -i \
+  -e 's|package:flutter/material\.dart|package:material_ui/material_ui.dart|g'
 
 # --- extension compatibility version ---------------------------------------
 # Mangayomi's extension index states the app version each extension needs
@@ -97,23 +113,34 @@ if [ -z "$BASE_VERSION" ]; then
   exit 1
 fi
 COMPAT_FILE="$OUT/lib/services/fetch_sources_list.dart"
-sed -i \
-  -e "/^import 'package:package_info_plus\/package_info_plus.dart';\$/d" \
-  -e "s|^  final info = await PackageInfo.fromPlatform();\$|  final info = (version: _mangayomiBaseVersion);|" \
-  "$COMPAT_FILE"
-# Declared at the end of the file: Dart wants every directive (the imports) to
-# come before any declaration, so this cannot sit where the import was.
+# Two shapes exist across upstream revisions: an async platform lookup, and a
+# const in lib/utils/app_version.dart. Both end up comparing the extension's
+# stated minimum against the app's own numbering, which the fork renames; point
+# the comparison at the mangayomi version this tree was composed from instead.
+if [ "$(grep -c 'compareVersions(info.version,' "$COMPAT_FILE" || true)" -ge 2 ]; then
+  sed -i \
+    -e "/^import 'package:package_info_plus\/package_info_plus.dart';\$/d" \
+    -e "s|^  final info = await PackageInfo.fromPlatform();\$|  final info = (version: _mangayomiBaseVersion);|" \
+    "$COMPAT_FILE"
+elif [ "$(grep -c 'compareVersions(appVersion,' "$COMPAT_FILE" || true)" -ge 2 ]; then
+  sed -i -e "s/compareVersions(appVersion,/compareVersions(_mangayomiBaseVersion,/g" \
+    "$COMPAT_FILE"
+else
+  echo "error: no known extension version comparison in fetch_sources_list.dart" >&2
+  exit 1
+fi
+# Declared at the end: the const needs no import, and the directives stay first.
 {
   echo ""
   echo "/// The mangayomi version this tree is built from. The extension index"
   echo "/// states the app version each extension needs, and the fork numbers"
   echo "/// itself on its own scale, which the index knows nothing about, so the"
-  echo "/// compatibility check reads this instead. Set by .scripts/compose.sh."
+  echo "/// compatibility check reads this instead. Set by .scripts/build/compose.sh."
   echo "const _mangayomiBaseVersion = '$BASE_VERSION';"
 } >> "$COMPAT_FILE"
 if ! grep -q "^const _mangayomiBaseVersion = '$BASE_VERSION';\$" "$COMPAT_FILE" \
   || grep -q "PackageInfo.fromPlatform" "$COMPAT_FILE" \
-  || [ "$(grep -c 'compareVersions(info.version,' "$COMPAT_FILE")" -lt 2 ]; then
+  || [ "$(grep -c 'compareVersions(_mangayomiBaseVersion,\|compareVersions(info.version,' "$COMPAT_FILE")" -lt 2 ]; then
   echo "error: the extension compatibility patch no longer applies to fetch_sources_list.dart" >&2
   exit 1
 fi
