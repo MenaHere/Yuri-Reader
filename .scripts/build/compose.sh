@@ -12,12 +12,18 @@
 #   3. overlay the dart files
 #   4. rename the brand inside the translation catalogues
 #
-# Usage: compose.sh [OUT_DIR]   (default: <repo>/.build/app)
+# Usage: compose.sh [--overlay-only] [OUT_DIR]
+#   (default: <repo>/.build/app)
+#   --overlay-only  re-apply the overlay onto a tree that is already prepared,
+#                   keeping its build caches. The caller only uses this when the
+#                   upstream pin has not moved.
 # Env:   SRC=<upstream tree>    (default: <repo>/dart/vendor/mangayomi)
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="${SRC:-$ROOT/dart/vendor/mangayomi}"
+OVERLAY_ONLY=0
+if [ "${1:-}" = "--overlay-only" ]; then OVERLAY_ONLY=1; shift; fi
 OUT="${1:-$ROOT/.build/app}"
 
 if [ ! -f "$SRC/pubspec.yaml" ]; then
@@ -26,6 +32,7 @@ if [ ! -f "$SRC/pubspec.yaml" ]; then
   exit 1
 fi
 
+if [ "$OVERLAY_ONLY" = 0 ]; then
 rm -rf "$OUT"
 mkdir -p "$OUT"
 cp -a "$SRC/." "$OUT/"
@@ -104,9 +111,19 @@ mv "$OUT/rust_builder/ios/rust_lib_mangayomi.podspec" \
    "$OUT/rust_builder/ios/rust_lib_yuri_reader.podspec"
 mv "$OUT/rust_builder/macos/rust_lib_mangayomi.podspec" \
    "$OUT/rust_builder/macos/rust_lib_yuri_reader.podspec"
+fi  # end full composition
 
 # --- bridge custom files ---------------------------------------------------
+# On an overlay-only pass, files the previous overlay put in the tree that no
+# longer exist here have to go, or they keep compiling as if they were ours.
+if [ "$OVERLAY_ONLY" = 1 ] && [ -f "$ROOT/.build/.overlay-files" ]; then
+  while IFS= read -r rel; do
+    [ -e "$ROOT/dart/$rel" ] || rm -f "$OUT/${rel#./}"
+  done < "$ROOT/.build/.overlay-files"
+fi
 rsync -a --exclude vendor "$ROOT/dart/." "$OUT/"
+(cd "$ROOT/dart" && find . -type f ! -path './vendor/*' -print) \
+  > "$ROOT/.build/.overlay-files"
 
 # --- Pass 3: translation catalogues ----------------------------------------
 # The renames above leave l10n alone, so the first-run screen and the lock,
@@ -155,7 +172,9 @@ COMPAT_FILE="$OUT/lib/services/fetch_sources_list.dart"
 # const in lib/utils/app_version.dart. Both end up comparing the extension's
 # stated minimum against the app's own numbering, which the fork renames; point
 # the comparison at the mangayomi version this tree was composed from instead.
-if [ "$(grep -c 'compareVersions(info.version,' "$COMPAT_FILE" || true)" -ge 2 ]; then
+if [ "$(grep -c 'compareVersions(_mangayomiBaseVersion,' "$COMPAT_FILE" || true)" -ge 2 ]; then
+  : # already pointed at the composed version; the const below is refreshed
+elif [ "$(grep -c 'compareVersions(info.version,' "$COMPAT_FILE" || true)" -ge 2 ]; then
   sed -i \
     -e "/^import 'package:package_info_plus\/package_info_plus.dart';\$/d" \
     -e "s|^  final info = await PackageInfo.fromPlatform();\$|  final info = (version: _mangayomiBaseVersion);|" \
@@ -170,14 +189,20 @@ else
   exit 1
 fi
 # Declared at the end: the const needs no import, and the directives stay first.
-{
-  echo ""
-  echo "/// The mangayomi version this tree is built from. The extension index"
-  echo "/// states the app version each extension needs, and the fork numbers"
-  echo "/// itself on its own scale, which the index knows nothing about, so the"
-  echo "/// compatibility check reads this instead. Set by .scripts/build/compose.sh."
-  echo "const _mangayomiBaseVersion = '$BASE_VERSION';"
-} >> "$COMPAT_FILE"
+# Re-applying the overlay must not stack a second declaration.
+if grep -q '^const _mangayomiBaseVersion = ' "$COMPAT_FILE"; then
+  sed -i "s|^const _mangayomiBaseVersion = .*\$|const _mangayomiBaseVersion = '$BASE_VERSION';|" \
+    "$COMPAT_FILE"
+else
+  {
+    echo ""
+    echo "/// The mangayomi version this tree is built from. The extension index"
+    echo "/// states the app version each extension needs, and the fork numbers"
+    echo "/// itself on its own scale, which the index knows nothing about, so the"
+    echo "/// compatibility check reads this instead. Set by .scripts/build/compose.sh."
+    echo "const _mangayomiBaseVersion = '$BASE_VERSION';"
+  } >> "$COMPAT_FILE"
+fi
 if ! grep -q "^const _mangayomiBaseVersion = '$BASE_VERSION';\$" "$COMPAT_FILE" \
   || grep -q "PackageInfo.fromPlatform" "$COMPAT_FILE" \
   || [ "$(grep -c 'compareVersions(_mangayomiBaseVersion,\|compareVersions(info.version,' "$COMPAT_FILE")" -lt 2 ]; then

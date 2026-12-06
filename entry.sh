@@ -58,11 +58,12 @@ esac
 
 # One command at a time in this checkout: preparing the tree wipes it, so a
 # second command starting while the first builds would delete the files it is
-# building from. The lock is held for the whole run, not just the preparation.
-exec 9>"$ROOT/.build.lock"
-if ! flock -w 3600 9; then
-  echo "error: timed out waiting for another build in this checkout" >&2
-  exit 1
+# building from. The lock covers the whole command, and it is re-taken through
+# flock so that helper processes started by the build (the Android bridge, for
+# one) do not inherit it and hold it after their parent is gone.
+if [ -z "${YR_CHECKOUT_LOCKED:-}" ]; then
+  export YR_CHECKOUT_LOCKED=1
+  exec flock -w 3600 -o "$ROOT/.build.lock" "$0" "$@"
 fi
 
 "$ROOT/.scripts/sync.sh" "$TARGET"

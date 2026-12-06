@@ -21,11 +21,22 @@ mkdir -p "$ROOT/.build"
 
 pin="$(git -C "$ROOT/dart/vendor/mangayomi" rev-parse HEAD 2>/dev/null || echo unknown)"
 
-if [ -f "$STAMP" ] &&
-   [ "$(sed -n 1p "$STAMP")" = "$pin" ] &&
-   [ -f "$OUT/pubspec.yaml" ] &&
-   [ -z "$(find "$ROOT/dart" "$ROOT/.scripts" -newer "$STAMP" -type f -print -quit 2>/dev/null)" ]; then
-  echo "sync: tree up to date ($pin)"
+if [ -f "$STAMP" ] && [ "$(sed -n 1p "$STAMP")" = "$pin" ] && [ -f "$OUT/pubspec.yaml" ]; then
+  if [ -z "$(find "$ROOT/dart" "$ROOT/.scripts" -newer "$STAMP" -type f -print -quit 2>/dev/null)" ]; then
+    echo "sync: tree up to date ($pin)"
+  else
+    # The upstream pin did not move, so the tree stays and only the overlay is
+    # refreshed. Rebuilding the tree from scratch would throw away the native
+    # and Dart caches and make every edit cost a full rebuild.
+    echo "sync: updating overlay ($pin)"
+    if [ "$ROOT/dart/pubspec.yaml" -nt "$STAMP" ]; then manifest_changed=1; else manifest_changed=0; fi
+    "$ROOT/.scripts/build/compose.sh" --overlay-only "$OUT"
+    touch "$STAMP"
+    # Dependencies only need resolving when the manifest itself changed.
+    if [ "$manifest_changed" = 1 ] || [ ! -f "$OUT/pubspec.lock" ]; then
+      (cd "$OUT" && flutter pub get)
+    fi
+  fi
 else
   echo "sync: composing $pin"
   "$ROOT/.scripts/build/compose.sh" "$OUT"
