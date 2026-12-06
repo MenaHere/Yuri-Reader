@@ -122,6 +122,23 @@ jobs:
         if: steps.check.outputs.real == 'true'
         run: ./.scripts/build/sync-deps.sh
 
+      # The bridge compiles against the malsync submodule, so a sync that
+      # removes or renames anything it calls has to fail here rather than ship.
+      - name: Check the tracker bridge still builds and answers
+        if: steps.check.outputs.real == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: ts/package-lock.json
+
+      - name: Run the bridge contract test
+        if: steps.check.outputs.real == 'true'
+        working-directory: ts
+        run: |
+          npm ci
+          npm test
+
       - name: Install Flutter
         if: steps.check.outputs.changed == 'true'
         uses: subosito/flutter-action@v2

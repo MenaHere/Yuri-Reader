@@ -23,6 +23,7 @@
   },
   "include": [
     "src/**/*",
+    "test/**/*",
     "vendor/malsync/src/_provider/**/*",
     "vendor/malsync/src/utils/Cache.ts",
     "vendor/malsync/src/utils/console.ts",

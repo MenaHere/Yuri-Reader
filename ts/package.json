@@ -7,6 +7,7 @@
     "build": "node build-ts.js",
     "dev": "ts-node src/server.ts",
     "start": "node dist/src/server.js",
+    "test": "node build-ts.js && node --test dist/test/*.test.js",
     "build:binary": "pkg --fallback-to-source dist/src/server.js --targets node22-linux-x64,node22-win-x64,node22-macos-x64 --out-path dist/binaries/"
   },
   "keywords": [
