@@ -214,16 +214,17 @@ jobs:
           if [ -n "$MAL_COUNT" ] && [ "$MAL_COUNT" != "0" ]; then
             BULLET="${BULLET}, ${MAL_COUNT} commits from [malsync](https://github.com/MALSync/MALSync)"
           fi
-          if [ "$(sed -n '3p' CHANGELOG.md)" = "## Unreleased" ]; then
-            # Pending release: record the sync under it as a new dated section,
-            # do not bump. The date is its own `### [date]` heading, above the
-            # existing ones (newest on top); the bullet carries none.
+          if [ "$(sed -n '3p' CHANGELOG.md)" = "## Unreleased" ] || [ "${{ steps.check.outputs.manga_changed }}" = "true" ]; then
+            # Either a pending human release, or the app itself moved. Neither
+            # case may invent a version: the sync is recorded under the section
+            # already at the top, and a human names the next version when they
+            # are ready to ship it.
             awk -v d="$DATE" -v b="$BULLET" '
               NR==3 { print; print ""; print "### [" d "]"; print ""; print "#### Bot"; print b; next }
               { print }
             ' CHANGELOG.md > CHANGELOG.md.new && mv CHANGELOG.md.new CHANGELOG.md
           else
-            # Newest section is a version: this sync is its own release.
+            # Tracker-only sync: a new build number, nothing else moved.
             VER="$(grep '^version:' dart/pubspec.yaml | cut -d' ' -f2)"
             if [[ "$VER" == *+* ]]; then
               BASE="${VER%+*}"
