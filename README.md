@@ -49,4 +49,4 @@ repeated `run` and `build` calls stay incremental. Release builds come from CI;
 
 ## License
 
-You may distribute the whole app in [GPL-v3](LICENSE-GPL-3.0), or only the (dart/flutter)[./dart/] part in [Apache-2.0](LICENSE-APACHE) License.
+You may distribute the whole app in [GPL-v3](LICENSE-GPL-3.0), or only the [dart/flutter](./dart) part in [Apache-2.0](LICENSE-APACHE) License.
