@@ -2,7 +2,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_qjs/quickjs/ffi.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
-import 'package:hive_flutter/adapters.dart';
 import 'package:isar_community/isar.dart';
 import 'package:yuri_reader/l10n/generated/app_localizations.dart';
 import 'package:yuri_reader/main.dart';
@@ -11,27 +10,17 @@ import 'package:yuri_reader/models/track.dart';
 import 'package:yuri_reader/models/track_preference.dart';
 import 'package:yuri_reader/models/track_search.dart';
 import 'package:yuri_reader/modules/library/widgets/search_text_form_field.dart';
+import 'package:yuri_reader/modules/main_view/providers/tv_mode_provider.dart';
 import 'package:yuri_reader/modules/manga/detail/providers/track_state_providers.dart';
+import 'package:yuri_reader/modules/more/settings/reader/providers/reader_state_provider.dart';
 import 'package:yuri_reader/modules/tracker_library/tracker_library_section.dart';
 import 'package:yuri_reader/modules/tracker_library/tracker_section_screen.dart';
 import 'package:yuri_reader/providers/l10n_providers.dart';
+import 'package:yuri_reader/repositories/tracker_library_cache_repository.dart';
+import 'package:yuri_reader/services/trackers/local_tracker.dart';
 import 'package:yuri_reader/utils/constant.dart';
 import 'package:yuri_reader/utils/item_type_localization.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
-
-enum TrackerProviders {
-  myAnimeList(syncId: 1, name: "MAL"),
-  anilist(syncId: 2, name: "AL"),
-  kitsu(syncId: 3, name: "Kitsu"),
-  simkl(syncId: 4, name: "Simkl"),
-  trakt(syncId: 5, name: "Trakt"),
-  malsync(syncId: 6, name: "MAL-Sync");
-
-  const TrackerProviders({required this.syncId, required this.name});
-
-  final int syncId;
-  final String name;
-}
 
 class TrackerLibraryScreen extends ConsumerStatefulWidget {
   final String? presetInput;
@@ -59,19 +48,41 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
   Widget build(BuildContext context) {
     final l10n = l10nLocalizations(context)!;
     final lastLocation = ref.watch(lastTrackerLibraryLocationStateProvider);
-    final trackerProvider =
+    final hideItems = ref.watch(hideItemsStateProvider);
+    final animeOnly = ref.watch(animeOnlyTvModeProvider);
+    final showManga = !animeOnly && !hideItems.contains("/MangaLibrary");
+    final showAnime = !hideItems.contains("/AnimeLibrary");
+
+    var trackerProvider =
         TrackerProviders.values.firstWhereOrNull(
           (t) => t.syncId == lastLocation.$1,
         ) ??
         TrackerProviders.myAnimeList;
-    final itemType = lastLocation.$2 ? ItemType.manga : ItemType.anime;
+    // The anime-only trackers have nothing to show with anime hidden.
+    if (!showAnime &&
+        showManga &&
+        (trackerProvider == TrackerProviders.simkl ||
+            trackerProvider == TrackerProviders.trakt)) {
+      trackerProvider = TrackerProviders.myAnimeList;
+    }
+    final isSimklOrTrakt =
+        trackerProvider.syncId == TrackerProviders.simkl.syncId ||
+        trackerProvider.syncId == TrackerProviders.trakt.syncId;
+    // A hidden media type must not be the one the library opens on.
+    final itemType = isSimklOrTrakt
+        ? ItemType.anime
+        : !showManga && showAnime
+        ? ItemType.anime
+        : showManga && !showAnime
+        ? ItemType.manga
+        : (lastLocation.$2 ? ItemType.manga : ItemType.anime);
     _sections = switch (trackerProvider.syncId) {
       1 => _sectionsMAL(trackerProvider.syncId, itemType),
       2 => _sectionsAL(trackerProvider.syncId, itemType),
       3 => _sectionsKitsu(trackerProvider.syncId, itemType),
       4 => _sectionsSimkl(trackerProvider.syncId, itemType),
       5 => _sectionsTrakt(trackerProvider.syncId, itemType),
-      6 => [],
+      6 => _sectionsLocal(context, trackerProvider.syncId, itemType),
       _ => [],
     };
     if (_isSearch && _query.isNotEmpty) {
@@ -83,6 +94,7 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
           func: _fetchSearch(trackerProvider.syncId, _query, itemType),
           itemType: itemType,
           isSearch: true,
+          cache: trackerProvider.syncId != TrackerProviders.local.syncId,
         ),
       );
     }
@@ -141,7 +153,11 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
           IconButton(
             splashRadius: 20,
             onPressed: () {
-              _openSwitchProviderDialog(l10n);
+              _openSwitchProviderDialog(
+                l10n,
+                showManga: showManga,
+                showAnime: showAnime,
+              );
             },
             icon: CircleAvatar(
               radius: 14,
@@ -220,14 +236,35 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
           ).notifier,
         )
         .checkRefresh();
-    final box = await Hive.openBox("tracker_library");
-    final keys = box.keys.where(
-      (e) => (e as String).startsWith(
-        "${trackerProvider.syncId}-${itemType.name}-",
-      ),
+    await trackerLibraryCacheRepository.deleteByPrefix(
+      "${trackerProvider.syncId}-${itemType.name}-",
     );
-    await box.deleteAll(keys);
     setState(() {});
+  }
+
+  /// One shelf per status, in the order the tracking sheet lists them.
+  List<TrackLibrarySection> _sectionsLocal(
+    BuildContext context,
+    int syncId,
+    ItemType itemType,
+  ) {
+    final local = ref.watch(
+      localTrackerProvider(
+        syncId: syncId,
+        itemType: itemType,
+        widgetRef: ref,
+      ).notifier,
+    );
+    return [
+      for (final status in localTrackStatuses(itemType != ItemType.anime))
+        TrackLibrarySection(
+          name: getTrackStatus(status, context),
+          syncId: syncId,
+          func: () async => local.byStatus(status),
+          itemType: itemType,
+          cache: false,
+        ),
+    ];
   }
 
   List<TrackLibrarySection> _sectionsTrakt(int syncId, ItemType itemType) {
@@ -674,7 +711,11 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
         .fetchWatchlistData();
   }
 
-  void _openSwitchProviderDialog(AppLocalizations l10n) {
+  void _openSwitchProviderDialog(
+    AppLocalizations l10n, {
+    bool showManga = true,
+    bool showAnime = true,
+  }) {
     showDialog(
       context: context,
       builder: (ctx) {
@@ -683,12 +724,50 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
           content: SingleChildScrollView(
             child: Column(
               children: [
-                _getListile(l10n, TrackerProviders.myAnimeList.syncId),
-                _getListile(l10n, TrackerProviders.anilist.syncId),
-                _getListile(l10n, TrackerProviders.kitsu.syncId),
-                _getListile(l10n, TrackerProviders.simkl.syncId),
-                _getListile(l10n, TrackerProviders.trakt.syncId),
-                _getListile(l10n, TrackerProviders.malsync.syncId),
+                _getListile(
+                  l10n,
+                  TrackerProviders.myAnimeList.syncId,
+                  showManga: showManga,
+                  showAnime: showAnime,
+                ),
+                _getListile(
+                  l10n,
+                  TrackerProviders.anilist.syncId,
+                  showManga: showManga,
+                  showAnime: showAnime,
+                ),
+                _getListile(
+                  l10n,
+                  TrackerProviders.kitsu.syncId,
+                  showManga: showManga,
+                  showAnime: showAnime,
+                ),
+                _getListile(
+                  l10n,
+                  TrackerProviders.local.syncId,
+                  showManga: showManga,
+                  showAnime: showAnime,
+                ),
+                _getListile(
+                  l10n,
+                  TrackerProviders.malsync.syncId,
+                  showManga: showManga,
+                  showAnime: showAnime,
+                ),
+                if (showAnime || !showManga) ...[
+                  _getListile(
+                    l10n,
+                    TrackerProviders.simkl.syncId,
+                    showManga: showManga,
+                    showAnime: showAnime,
+                  ),
+                  _getListile(
+                    l10n,
+                    TrackerProviders.trakt.syncId,
+                    showManga: showManga,
+                    showAnime: showAnime,
+                  ),
+                ],
               ],
             ),
           ),
@@ -716,7 +795,13 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
     );
   }
 
-  Widget _getListile(AppLocalizations l10n, int syncId, {bool? isManga}) {
+  Widget _getListile(
+    AppLocalizations l10n,
+    int syncId, {
+    bool? isManga,
+    bool showManga = true,
+    bool showAnime = true,
+  }) {
     final isLoggedIn = _preferences.any((p) => p.syncId == syncId);
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
@@ -745,17 +830,22 @@ class _TrackerLibraryScreenState extends ConsumerState<TrackerLibraryScreen> {
         ),
         enabled: isLoggedIn,
         onTap: () {
+          final isAnimeOnlyTracker =
+              syncId == TrackerProviders.simkl.syncId ||
+              syncId == TrackerProviders.trakt.syncId;
           if (isManga == null &&
-              syncId != TrackerProviders.simkl.syncId &&
-              syncId != TrackerProviders.trakt.syncId) {
+              !isAnimeOnlyTracker &&
+              showManga &&
+              showAnime) {
             context.pop();
             _openSwitchTypeDialog(l10n, syncId);
           } else {
+            // With one media type hidden, there is nothing to pick from.
+            final targetIsManga =
+                isManga ?? (!isAnimeOnlyTracker && (showManga || !showAnime));
             ref.read(lastTrackerLibraryLocationStateProvider.notifier).set((
               syncId,
-              isManga ??
-                  (syncId != TrackerProviders.simkl.syncId &&
-                      syncId != TrackerProviders.trakt.syncId),
+              targetIsManga,
             ));
             context.pop();
           }

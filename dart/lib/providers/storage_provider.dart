@@ -7,6 +7,7 @@ import 'package:isar_community/isar.dart';
 import 'package:yuri_reader/eval/model/source_preference.dart';
 import 'package:yuri_reader/models/category.dart';
 import 'package:yuri_reader/repositories/settings_repository.dart';
+import 'package:yuri_reader/utils/error_toast.dart';
 import 'package:yuri_reader/models/changed.dart';
 import 'package:yuri_reader/models/chapter.dart';
 import 'package:yuri_reader/models/custom_button.dart';
@@ -20,6 +21,7 @@ import 'package:yuri_reader/models/source.dart';
 import 'package:yuri_reader/models/sync_preference.dart';
 import 'package:yuri_reader/models/track.dart';
 import 'package:yuri_reader/models/track_preference.dart';
+import 'package:yuri_reader/models/tracker_library_cache.dart';
 import 'package:yuri_reader/utils/extensions/string_extensions.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
@@ -196,6 +198,7 @@ class StorageProvider {
     SourcePreferenceSchema,
     SourcePreferenceStringValueSchema,
     BackupPasswordFallbackSchema,
+    TrackerLibraryCacheSchema,
   ];
 
   static final StorageProvider _instance = StorageProvider._internal();
@@ -218,12 +221,7 @@ class StorageProvider {
 
   Future<bool> requestPermission() async {
     if (!Platform.isAndroid) return true;
-    Permission permission = Permission.manageExternalStorage;
-    if (await permission.isGranted) return true;
-    if (await permission.request().isGranted) {
-      return true;
-    }
-    return false;
+    return askPermission(Permission.manageExternalStorage);
   }
 
   Future<void> deleteBtDirectory() async {
@@ -573,5 +571,20 @@ end""",
     }
 
     return isar;
+  }
+}
+
+/// Whether [permission] is granted, asking for it when it is not.
+///
+/// A device without the screen that grants it throws when asked: Google TV
+/// has none for all files access, and opening an episode crashed there
+/// (#1069). That is recorded and answers no, as a refusal does.
+Future<bool> askPermission(Permission permission) async {
+  try {
+    if (await permission.isGranted) return true;
+    return (await permission.request()).isGranted;
+  } catch (e, stack) {
+    recordError(e, stack: stack, source: 'permission ${permission.toString()}');
+    return false;
   }
 }

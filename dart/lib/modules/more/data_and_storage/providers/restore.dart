@@ -1,19 +1,22 @@
 import 'dart:async';
+import 'dart:math';
 
 import 'package:archive/archive_io.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:collection/collection.dart';
-import 'package:flutter/foundation.dart' show kDebugMode;
-import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart' hide Category;
+import 'package:material_ui/material_ui.dart';
 import 'package:yuri_reader/eval/model/m_bridge.dart';
 import 'package:yuri_reader/l10n/generated/app_localizations.dart';
 import 'package:yuri_reader/eval/model/source_preference.dart';
 import 'package:yuri_reader/models/category.dart';
+import 'package:yuri_reader/services/background_work/background_work.dart';
 import 'package:yuri_reader/models/chapter.dart';
 import 'package:yuri_reader/models/custom_button.dart';
 import 'package:yuri_reader/models/download.dart';
 import 'package:yuri_reader/models/update.dart';
 import 'package:yuri_reader/models/history.dart';
+import 'package:yuri_reader/utils/error_toast.dart';
 import 'package:yuri_reader/models/manga.dart';
 import 'package:yuri_reader/models/settings.dart';
 import 'package:yuri_reader/models/source.dart';
@@ -22,10 +25,12 @@ import 'package:yuri_reader/models/track_preference.dart';
 import 'package:yuri_reader/modules/more/data_and_storage/providers/backup_decoder.dart';
 import 'package:yuri_reader/modules/more/data_and_storage/providers/backup_format.dart';
 import 'package:yuri_reader/modules/more/data_and_storage/providers/proto/BackupAniyomi.pb.dart';
+import 'package:yuri_reader/modules/more/data_and_storage/providers/proto/BackupHistory.pb.dart';
 import 'package:yuri_reader/modules/more/data_and_storage/providers/proto/BackupMihon.pb.dart';
 import 'package:yuri_reader/modules/more/data_and_storage/providers/kotatsu_backup.dart';
 import 'package:yuri_reader/modules/more/settings/appearance/providers/blend_level_state_provider.dart';
 import 'package:yuri_reader/modules/more/settings/appearance/providers/flex_scheme_color_state_provider.dart';
+import 'package:yuri_reader/modules/more/settings/appearance/providers/floating_navigation_bar_state_provider.dart';
 import 'package:yuri_reader/modules/more/settings/appearance/providers/pure_black_dark_mode_state_provider.dart';
 import 'package:yuri_reader/modules/more/settings/appearance/providers/theme_mode_state_provider.dart';
 import 'package:yuri_reader/modules/more/settings/browse/providers/browse_state_provider.dart';
@@ -47,11 +52,15 @@ import 'package:yuri_reader/repositories/track_repository.dart';
 import 'package:yuri_reader/repositories/update_repository.dart';
 import 'package:yuri_reader/services/sync_server.dart';
 import 'package:yuri_reader/utils/constant.dart';
-import 'package:yuri_reader/utils/error_toast.dart';
 import 'package:protobuf/protobuf.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'restore.g.dart';
 
+/// Restores the backup at [path], replacing or merging into the library.
+///
+/// Throws when the restore fails, and leaves reporting it to the caller: the
+/// restore flows announce the outcome themselves, so an error swallowed here
+/// used to be followed by their success message.
 @riverpod
 Future<void> doRestore(
   Ref ref, {
@@ -74,7 +83,7 @@ Future<void> doRestore(
   // watch keeping it alive — if that widget unmounts mid-restore (dialog
   // closes, screen pops), the provider gets disposed mid-flight and every
   // ref use below throws UnmountedRefException.
-  ref.keepAlive();
+  final keepAliveLink = ref.keepAlive();
   // Resolved before any await, so it's safe to use after one.
   final l10n = l10nLocalizations(context);
   // Yield once first: doRestore is itself a provider, and mutating another
@@ -87,6 +96,7 @@ Future<void> doRestore(
   // restore (and its post-restore upload, if any) finishes — otherwise
   // either could race the restore and pull stale server data back down.
   ref.read(restoreSyncGuardProvider.notifier).start();
+  BackgroundWork.begin(BackgroundWorkKind.restore);
   var uploadStarted = false;
   try {
     // Zip filenames aren't encrypted even when file content is, so this
@@ -107,30 +117,33 @@ Future<void> doRestore(
         final backup =
             decodedMangayomiBackup ??
             await decodeMangayomiBackup(path, context);
-        await ref.read(
-          restoreBackupProvider(
-            backup,
-            merge: merge,
-            categoryDecisions: categoryDecisions,
-            sourceDecisions: sourceDecisions,
-          ).future,
+        final restoreProvider = restoreBackupProvider(
+          backup,
+          merge: merge,
+          categoryDecisions: categoryDecisions,
+          sourceDecisions: sourceDecisions,
         );
+        // Listened to so the auto-dispose sub-provider lives until we're done.
+        ref.listen(restoreProvider, (_, _) {}, onError: (_, _) {});
+        await ref.read(restoreProvider.future);
         break;
       case BackupType.kotatsu:
-        await ref.read(restoreKotatsuBackupProvider(archive).future);
+        final restoreProvider = restoreKotatsuBackupProvider(archive);
+        ref.listen(restoreProvider, (_, _) {}, onError: (_, _) {});
+        await ref.read(restoreProvider.future);
         break;
       case BackupType.mihon:
       case BackupType.aniyomi:
       case BackupType.neko:
-        await ref.read(
-          restoreTachiBkBackupProvider(
-            path,
-            backupType,
-            merge: merge,
-            categoryDecisions: categoryDecisions,
-            sourceDecisions: sourceDecisions,
-          ).future,
+        final restoreProvider = restoreTachiBkBackupProvider(
+          path,
+          backupType,
+          merge: merge,
+          categoryDecisions: categoryDecisions,
+          sourceDecisions: sourceDecisions,
         );
+        ref.listen(restoreProvider, (_, _) {}, onError: (_, _) {});
+        await ref.read(restoreProvider.future);
         break;
       default:
     }
@@ -153,16 +166,20 @@ Future<void> doRestore(
         // shouldn't hold up the restore flow (e.g. a caller's busy dialog)
         // waiting on it. It owns clearing the guard once it settles.
         uploadStarted = true;
-        unawaited(_uploadToSyncServerIfConnected(ref, l10n));
+        unawaited(
+          _uploadToSyncServerIfConnected(ref, l10n, keepAliveLink.close),
+        );
       }
     } else {
       showBotToast("Backup Type not supported!");
     }
-  } catch (e, s) {
-    toastError(e, stack: s, source: 'restore');
   } finally {
+    BackgroundWork.end(BackgroundWorkKind.restore);
     if (!uploadStarted) {
       ref.read(restoreSyncGuardProvider.notifier).finish();
+      // Released on a later event-loop turn so the provider isn't disposed
+      // before its future has delivered the result to the caller.
+      Timer.run(keepAliveLink.close);
     }
   }
 }
@@ -175,6 +192,7 @@ Future<void> doRestore(
 Future<void> _uploadToSyncServerIfConnected(
   Ref ref,
   AppLocalizations l10n,
+  void Function() releaseKeepAlive,
 ) async {
   try {
     final syncPreference = ref.read(synchingProvider(syncId: 1));
@@ -192,13 +210,15 @@ Future<void> _uploadToSyncServerIfConnected(
     if (success) {
       botToast(l10n.restore_sync_upload_success);
     }
-  } catch (e) {
+  } catch (e, s) {
+    recordError(e, stack: s, source: 'restore_sync_upload');
     botToast(
       "Backup restored, but couldn't push it to your sync server: $e. "
       "The server still has the old data until the next successful sync.",
     );
   } finally {
     ref.read(restoreSyncGuardProvider.notifier).finish();
+    releaseKeepAlive();
   }
 }
 
@@ -479,7 +499,6 @@ void _mergeMangayomiBackup({
   }
 
   final oldToNewMangaId = <int, int>{};
-  final newMangaIds = <int>{};
   if (manga != null) {
     final existingMangaByKey = {
       for (final m in mangaRepository.getAll())
@@ -521,30 +540,31 @@ void _mergeMangayomiBackup({
       }
       mangaRepository.putSync(tempManga);
       if (oldId != null) oldToNewMangaId[oldId] = tempManga.id!;
-      newMangaIds.add(tempManga.id!);
     }
   }
 
   final oldToNewChapterId = <int, int>{};
   if (chapters != null) {
-    final existingUrlsByMangaId = <int, Set<String>>{};
+    final chapterIndexByMangaId = <int, _MangaChapterIndex>{};
     for (final tempChapter in chapters) {
       final newMangaId = tempChapter.mangaId != null
           ? oldToNewMangaId[tempChapter.mangaId]
           : null;
       if (newMangaId == null) continue;
-      // Only ever landed on genuinely new manga above - an existing manga's
-      // own chapters (with real read/download state) are left untouched.
-      if (!newMangaIds.contains(newMangaId)) continue;
-      final existingUrls = existingUrlsByMangaId.putIfAbsent(
+      final index = chapterIndexByMangaId.putIfAbsent(
         newMangaId,
-        () => chapterRepository
-            .getAllByMangaId(newMangaId)
-            .map((c) => c.url)
-            .whereType<String>()
-            .toSet(),
+        () => _MangaChapterIndex.fromChapters(
+          chapterRepository.getAllByMangaId(newMangaId),
+        ),
       );
-      if (tempChapter.url != null && existingUrls.contains(tempChapter.url)) {
+      final existingChapter = index.findMatch(tempChapter);
+      if (existingChapter != null) {
+        if (_reconcileChapterReadingState(existingChapter, tempChapter)) {
+          chapterRepository.putSync(existingChapter);
+        }
+        if (tempChapter.id != null && existingChapter.id != null) {
+          oldToNewChapterId[tempChapter.id!] = existingChapter.id!;
+        }
         continue;
       }
       final mangaRef = mangaRepository.findById(newMangaId);
@@ -554,12 +574,13 @@ void _mergeMangayomiBackup({
       tempChapter.mangaId = newMangaId;
       chapterRepository.putSync(tempChapter..manga.value = mangaRef);
       tempChapter.manga.saveSync();
-      if (tempChapter.url != null) existingUrls.add(tempChapter.url!);
+      index.add(tempChapter);
       if (oldId != null) oldToNewChapterId[oldId] = tempChapter.id!;
     }
   }
 
   if (history != null) {
+    final historyByMangaId = <int, List<History>>{};
     for (final tempHistory in history) {
       final newChapterId = tempHistory.chapterId != null
           ? oldToNewChapterId[tempHistory.chapterId]
@@ -567,35 +588,246 @@ void _mergeMangayomiBackup({
       final newMangaId = tempHistory.mangaId != null
           ? oldToNewMangaId[tempHistory.mangaId]
           : null;
-      // Only for chapters we just inserted above - an existing chapter's
-      // history already reflects this device's own progress.
       if (newChapterId == null || newMangaId == null) continue;
       final chapterRef = chapterRepository.findByIdSync(newChapterId);
       if (chapterRef == null) continue;
+
+      final existingList = historyByMangaId.putIfAbsent(
+        newMangaId,
+        () => historyRepository.getAllByMangaId(newMangaId).toList(),
+      );
+      final existing = _pickHistoryToMerge(existingList, newChapterId);
+      if (existing != null) {
+        final existingTime = existing.readingTimeSeconds ?? 0;
+        final incomingTime = tempHistory.readingTimeSeconds ?? 0;
+        final mergedTime = incomingTime > existingTime
+            ? incomingTime
+            : existingTime;
+        final incomingIsNewer = _isIncomingNewer(
+          existingUpdatedAt: existing.updatedAt,
+          existingDate: existing.date,
+          incomingUpdatedAt: tempHistory.updatedAt,
+          incomingDate: tempHistory.date,
+        );
+        if (incomingIsNewer) {
+          existing
+            ..mangaId = newMangaId
+            ..chapterId = newChapterId
+            ..chapter.value = chapterRef
+            ..date = tempHistory.date ?? existing.date
+            ..updatedAt = tempHistory.updatedAt ?? existing.updatedAt
+            ..readingTimeSeconds = mergedTime;
+          historyRepository.putSync(existing);
+          existing.chapter.saveSync();
+        } else if (mergedTime > existingTime) {
+          existing.readingTimeSeconds = mergedTime;
+          historyRepository.putSync(existing);
+        }
+        continue;
+      }
+
       tempHistory.id = null;
       tempHistory.mangaId = newMangaId;
       tempHistory.chapterId = newChapterId;
       historyRepository.putSync(tempHistory..chapter.value = chapterRef);
       tempHistory.chapter.saveSync();
+      existingList.add(tempHistory);
     }
   }
 
   if (updates != null) {
+    final updatesByMangaAndName = <int, Map<String, Update>>{};
     for (final tempUpdate in updates) {
       final newMangaId = tempUpdate.mangaId != null
           ? oldToNewMangaId[tempUpdate.mangaId]
           : null;
-      if (newMangaId == null || !newMangaIds.contains(newMangaId)) continue;
+      final chapterName = tempUpdate.chapterName;
+      if (newMangaId == null || chapterName == null) continue;
       final chapter = chapterRepository.findByMangaIdAndName(
         newMangaId,
-        tempUpdate.chapterName,
+        chapterName,
       );
       if (chapter == null) continue;
+
+      final existingByName = updatesByMangaAndName.putIfAbsent(
+        newMangaId,
+        () => {
+          for (final u in updateRepository.getAllByMangaId(newMangaId))
+            if (u.chapterName != null) u.chapterName!: u,
+        },
+      );
+      final existing = existingByName[chapterName];
+      if (existing != null) {
+        if (_isIncomingNewer(
+          existingUpdatedAt: existing.updatedAt,
+          existingDate: existing.date,
+          incomingUpdatedAt: tempUpdate.updatedAt,
+          incomingDate: tempUpdate.date,
+        )) {
+          existing
+            ..date = tempUpdate.date ?? existing.date
+            ..updatedAt = tempUpdate.updatedAt ?? existing.updatedAt
+            ..chapter.value = chapter;
+          updateRepository.putSync(existing);
+          existing.chapter.saveSync();
+        }
+        continue;
+      }
+
       tempUpdate.id = null;
       tempUpdate.mangaId = newMangaId;
       updateRepository.putSync(tempUpdate..chapter.value = chapter);
       tempUpdate.chapter.saveSync();
+      existingByName[chapterName] = tempUpdate;
     }
+  }
+}
+
+/// Keeps the reading state of a chapter both sides have. A merge restore must
+/// not drop progress made here, so the newer side wins and equal timestamps
+/// merge additively.
+bool _reconcileChapterReadingState(Chapter existing, Chapter incoming) {
+  final existingUpdatedAt = existing.updatedAt ?? 0;
+  final incomingUpdatedAt = incoming.updatedAt ?? 0;
+  if (existingUpdatedAt > incomingUpdatedAt) return false;
+
+  var changed = false;
+  if (incomingUpdatedAt > existingUpdatedAt) {
+    if (incoming.isRead != null && existing.isRead != incoming.isRead) {
+      existing.isRead = incoming.isRead;
+      changed = true;
+    }
+    if (incoming.isBookmarked != null &&
+        existing.isBookmarked != incoming.isBookmarked) {
+      existing.isBookmarked = incoming.isBookmarked;
+      changed = true;
+    }
+    if ((incoming.lastPageRead ?? '').isNotEmpty &&
+        existing.lastPageRead != incoming.lastPageRead) {
+      existing.lastPageRead = incoming.lastPageRead;
+      changed = true;
+    }
+    if (existing.updatedAt != incoming.updatedAt) {
+      existing.updatedAt = incoming.updatedAt;
+      changed = true;
+    }
+    return changed;
+  }
+
+  // Equal timestamps (including both 0): merge reading progress additively.
+  if (incoming.isRead == true && existing.isRead != true) {
+    existing.isRead = true;
+    changed = true;
+  }
+  if (incoming.isBookmarked == true && existing.isBookmarked != true) {
+    existing.isBookmarked = true;
+    changed = true;
+  }
+  if ((existing.lastPageRead ?? '').isEmpty &&
+      (incoming.lastPageRead ?? '').isNotEmpty) {
+    existing.lastPageRead = incoming.lastPageRead;
+    changed = true;
+  }
+  return changed;
+}
+
+History? _pickHistoryToMerge(List<History> entries, int chapterId) {
+  if (entries.isEmpty) return null;
+  final byChapter = entries.firstWhereOrNull((h) => h.chapterId == chapterId);
+  if (byChapter != null) return byChapter;
+  return entries.reduce(
+    (best, current) =>
+        _isIncomingNewer(
+          existingUpdatedAt: best.updatedAt,
+          existingDate: best.date,
+          incomingUpdatedAt: current.updatedAt,
+          incomingDate: current.date,
+        )
+        ? current
+        : best,
+  );
+}
+
+bool _isIncomingNewer({
+  required int? existingUpdatedAt,
+  required String? existingDate,
+  required int? incomingUpdatedAt,
+  required String? incomingDate,
+}) {
+  final existingTs = existingUpdatedAt ?? 0;
+  final incomingTs = incomingUpdatedAt ?? 0;
+  if (existingTs > 0 && incomingTs > 0 && existingTs != incomingTs) {
+    return incomingTs > existingTs;
+  }
+  final existingEffective = existingTs > 0
+      ? existingTs
+      : (int.tryParse(existingDate ?? '') ?? 0);
+  final incomingEffective = incomingTs > 0
+      ? incomingTs
+      : (int.tryParse(incomingDate ?? '') ?? 0);
+  if (incomingEffective != existingEffective) {
+    return incomingEffective > existingEffective;
+  }
+  return (int.tryParse(incomingDate ?? '') ?? 0) >
+      (int.tryParse(existingDate ?? '') ?? 0);
+}
+
+/// Per-manga chapter index used during merge restore to resolve existing
+/// chapters by non-empty URL first, then by name/scanlator or archive path.
+class _MangaChapterIndex {
+  _MangaChapterIndex();
+
+  final Map<String, Chapter> _byUrl = {};
+  final Map<(String, String), Chapter> _byNameAndScanlator = {};
+  final Map<String, Chapter> _byName = {};
+  final Map<String, Chapter> _byArchivePath = {};
+
+  factory _MangaChapterIndex.fromChapters(List<Chapter> chapters) {
+    final index = _MangaChapterIndex();
+    for (final chapter in chapters) {
+      index.add(chapter);
+    }
+    return index;
+  }
+
+  void add(Chapter chapter) {
+    final url = chapter.url;
+    if (url != null && url.isNotEmpty) {
+      _byUrl.putIfAbsent(url, () => chapter);
+    }
+    final name = chapter.name;
+    if (name != null && name.isNotEmpty) {
+      final scanlator = (chapter.scanlator ?? '').trim();
+      _byNameAndScanlator.putIfAbsent((name, scanlator), () => chapter);
+      _byName.putIfAbsent(name, () => chapter);
+    }
+    final archivePath = chapter.archivePath;
+    if (archivePath != null && archivePath.isNotEmpty) {
+      _byArchivePath.putIfAbsent(archivePath, () => chapter);
+    }
+  }
+
+  Chapter? findMatch(Chapter incoming) {
+    final url = incoming.url;
+    if (url != null && url.isNotEmpty) {
+      return _byUrl[url];
+    }
+    final name = incoming.name;
+    if (name != null && name.isNotEmpty) {
+      final scanlator = (incoming.scanlator ?? '').trim();
+      final exact = _byNameAndScanlator[(name, scanlator)];
+      if (exact != null) return exact;
+      if (scanlator.isEmpty) {
+        return _byName[name];
+      }
+      final unscoped = _byNameAndScanlator[(name, '')];
+      if (unscoped != null) return unscoped;
+    }
+    final archivePath = incoming.archivePath;
+    if (archivePath != null && archivePath.isNotEmpty) {
+      return _byArchivePath[archivePath];
+    }
+    return null;
   }
 }
 
@@ -606,6 +838,13 @@ Future<void> restoreKotatsuBackup(Ref ref, Archive archive) async {
     await restoreRepository.run(() {
       categoryRepository.clearSync();
       mangaRepository.clearSync();
+      chapterRepository.clearSync();
+      downloadRepository.clearSync();
+      historyRepository.clearSync();
+      updateRepository.clearSync();
+      // Tracker preferences are kept: a Kotatsu backup carries no tracker
+      // data, so clearing them only loses this device's login setup.
+      trackRepository.clearSync();
 
       final categoryIdMap = <int, int>{};
       for (final category in backup.categories) {
@@ -650,14 +889,6 @@ Future<void> restoreKotatsuBackup(Ref ref, Archive archive) async {
         );
         mangaRepository.putSync(manga);
       }
-    });
-    await restoreRepository.run(() {
-      chapterRepository.clearSync();
-      downloadRepository.clearSync();
-      historyRepository.clearSync();
-      updateRepository.clearSync();
-      trackRepository.clearSync();
-      trackRepository.clearPreferencesSync();
     });
     _invalidateCommonState(ref);
   } catch (e) {
@@ -783,6 +1014,7 @@ Future<void> restoreTachiBkBackup(
                 if (c.url != null) c.url!: c,
             }
           : <String, Chapter>{};
+      final chaptersByUrl = {...existingChaptersByUrl};
       History? history;
       for (var tempChapter in tempManga.chapters) {
         if (existingChaptersByUrl.containsKey(tempChapter.url)) continue;
@@ -802,6 +1034,7 @@ Future<void> restoreTachiBkBackup(
         );
         chapterRepository.putSync(chapter..manga.value = manga);
         chapter.manga.saveSync();
+        if (chapter.url != null) chaptersByUrl[chapter.url!] = chapter;
         if ((history == null ||
             int.parse(history.date ?? "0") <
                 protoInt(tempChapter.lastModifiedAt))) {
@@ -815,11 +1048,14 @@ Future<void> restoreTachiBkBackup(
           )..chapter.value = chapter;
         }
       }
-      if (history != null &&
-          (!merge || historyRepository.findFirstByMangaId(manga.id) == null)) {
-        historyRepository.putSync(history);
-        history.chapter.saveSync();
-      }
+      _saveHistory(
+        series: manga,
+        itemType: ItemType.manga,
+        fromChapters: history,
+        entries: tempManga.history,
+        chaptersByUrl: chaptersByUrl,
+        merge: merge,
+      );
     }
   });
   if (bkType == BackupType.aniyomi) {
@@ -909,6 +1145,7 @@ Future<void> restoreTachiBkBackup(
                   if (c.url != null) c.url!: c,
               }
             : <String, Chapter>{};
+        final episodesByUrl = {...existingEpisodesByUrl};
         History? history;
         for (var tempEpisode in tempAnime.episodes) {
           if (existingEpisodesByUrl.containsKey(tempEpisode.url)) continue;
@@ -926,6 +1163,7 @@ Future<void> restoreTachiBkBackup(
           );
           chapterRepository.putSync(episode..manga.value = anime);
           episode.manga.saveSync();
+          if (episode.url != null) episodesByUrl[episode.url!] = episode;
           if ((history == null ||
               int.parse(history.date ?? "0") <
                   protoInt(tempEpisode.lastModifiedAt))) {
@@ -937,12 +1175,14 @@ Future<void> restoreTachiBkBackup(
             )..chapter.value = episode;
           }
         }
-        if (history != null &&
-            (!merge ||
-                historyRepository.findFirstByMangaId(anime.id) == null)) {
-          historyRepository.putSync(history);
-          history.chapter.saveSync();
-        }
+        _saveHistory(
+          series: anime,
+          itemType: ItemType.anime,
+          fromChapters: history,
+          entries: tempAnime.history,
+          chaptersByUrl: episodesByUrl,
+          merge: merge,
+        );
       }
     });
   }
@@ -955,6 +1195,80 @@ Future<void> restoreTachiBkBackup(
     }
   });
   _invalidateCommonState(ref);
+}
+
+/// Writes the series' History row. Mihon keeps the real reading time and
+/// last-read date in [entries]; chapter lastModifiedAt is often 0 (Madomi),
+/// so it only stands in when there are no entries. A merge over an existing
+/// row keeps the larger time and the later date, so restoring the same
+/// backup twice never double-counts.
+void _saveHistory({
+  required Manga series,
+  required ItemType itemType,
+  required History? fromChapters,
+  required List<BackupHistory> entries,
+  required Map<String, Chapter> chaptersByUrl,
+  required bool merge,
+}) {
+  final summary = summarizeBackupHistory(entries);
+  final lastReadMs = summary.lastReadMs;
+  final latestUrl = lastReadMs == null
+      ? null
+      : entries.firstWhere((e) => protoInt(e.lastRead) == lastReadMs).url;
+  final latestChapter = chaptersByUrl[latestUrl];
+
+  final existing = merge
+      ? historyRepository.findFirstByMangaId(series.id)
+      : null;
+  if (existing != null) {
+    existing.readingTimeSeconds = max(
+      existing.readingTimeSeconds ?? 0,
+      summary.seconds,
+    );
+    final existingDate = int.tryParse(existing.date ?? '') ?? 0;
+    if (lastReadMs != null && lastReadMs > existingDate) {
+      existing.date = '$lastReadMs';
+      if (latestChapter != null) {
+        existing.chapterId = latestChapter.id;
+        existing.chapter.value = latestChapter;
+      }
+    }
+    historyRepository.putSync(existing);
+    existing.chapter.saveSync();
+    return;
+  }
+
+  var history = fromChapters;
+  if (latestChapter != null) {
+    history = History(
+      mangaId: series.id,
+      date: '$lastReadMs',
+      itemType: itemType,
+      chapterId: latestChapter.id,
+    )..chapter.value = latestChapter;
+  }
+  if (history == null) return;
+  if (lastReadMs != null) history.date = '$lastReadMs';
+  if (summary.seconds > 0) history.readingTimeSeconds = summary.seconds;
+  historyRepository.putSync(history);
+  history.chapter.saveSync();
+}
+
+/// Total reading time (seconds) and latest read (epoch ms) of one series'
+/// Mihon history entries. readDuration is in milliseconds.
+({int seconds, int? lastReadMs}) summarizeBackupHistory(
+  List<BackupHistory> entries,
+) {
+  var durationMs = 0;
+  int? lastReadMs;
+  for (final entry in entries) {
+    durationMs += protoInt(entry.readDuration);
+    final lastRead = protoInt(entry.lastRead);
+    if (lastRead > 0 && (lastReadMs == null || lastRead > lastReadMs)) {
+      lastReadMs = lastRead;
+    }
+  }
+  return (seconds: durationMs ~/ 1000, lastReadMs: lastReadMs);
 }
 
 Settings _preserveDeviceLocalSettings(Settings incoming, Settings current) {
@@ -981,6 +1295,7 @@ void _invalidateCommonState(Ref ref) {
   ref.invalidate(blendLevelStateProvider);
   ref.invalidate(flexSchemeColorStateProvider);
   ref.invalidate(pureBlackDarkModeStateProvider);
+  ref.invalidate(floatingNavigationBarStateProvider);
   ref.invalidate(l10nLocaleStateProvider);
   ref.invalidate(navigationOrderStateProvider);
   ref.invalidate(hideItemsStateProvider);

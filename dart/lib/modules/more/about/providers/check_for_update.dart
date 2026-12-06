@@ -7,7 +7,6 @@ import 'package:yuri_reader/repositories/settings_repository.dart';
 import 'package:yuri_reader/services/fetch_sources_list.dart';
 import 'package:yuri_reader/services/http/m_client.dart';
 import 'package:yuri_reader/utils/platform_utils.dart';
-import 'package:yuri_reader/utils/extensions/string_extensions.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'check_for_update.g.dart';
@@ -115,15 +114,30 @@ Future<UpdateInfo> _fetchLatestRelease() async {
     Uri.parse(
       'https://api.github.com/repos/MenaHere/Yuri-Reader/releases/latest',
     ),
+    headers: {'Accept': 'application/vnd.github.v3+json'},
   );
+  if (res.statusCode != 200) {
+    throw HttpException('GitHub releases check failed: ${res.statusCode}');
+  }
   final release = jsonDecode(res.body) as Map<String, dynamic>;
+  final tagName =
+      (release['tag_name'] as String?) ?? (release['name'] as String?) ?? '';
+  final cleanVersion = tagName
+      .trim()
+      .replaceFirst(RegExp(r'^[vV]'), '')
+      .split('+')
+      .first;
+  if (cleanVersion.isEmpty) {
+    throw const FormatException('the latest release has no version number');
+  }
+
   // The wrapped "Mangayomi changelog" section: upstream's latest release
   // notes, fetched alongside so the dialog can show both.
   String mangayomiBody = '';
   try {
     final mres = await http.get(
       Uri.parse(
-        'https://api.github.com/repos/kodjodevf/mangayomi/releases/latest',
+        'https://api.github.com/repos/mangayomi-forked/mangayomi-forked-legacy/releases/latest',
       ),
     );
     final mrelease = jsonDecode(mres.body) as Map<String, dynamic>;
@@ -131,12 +145,17 @@ Future<UpdateInfo> _fetchLatestRelease() async {
   } catch (_) {
     // Upstream unreachable - the wrapped section is simply omitted.
   }
+
   return (
-    release['name'].toString().substringAfter('v').substringBefore('-'),
-    release['body'].toString(),
-    release['html_url'].toString(),
-    (release['assets'] as List)
-        .map((asset) => asset['browser_download_url'])
+    cleanVersion,
+    (release['body'] as String?) ?? '',
+    (release['html_url'] as String?) ?? '',
+    ((release['assets'] as List<dynamic>?) ?? [])
+        .map(
+          (asset) => (asset as Map<String, dynamic>)['browser_download_url']
+              ?.toString(),
+        )
+        .whereType<String>()
         .toList(),
     mangayomiBody,
   );

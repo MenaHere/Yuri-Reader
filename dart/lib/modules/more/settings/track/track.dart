@@ -1,22 +1,24 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:isar_community/isar.dart';
 import 'package:yuri_reader/main.dart';
+import 'package:yuri_reader/models/track.dart';
 import 'package:yuri_reader/models/track_preference.dart';
 import 'package:yuri_reader/modules/malsync/malsync_screen.dart';
 import 'package:yuri_reader/modules/more/settings/track/providers/track_providers.dart';
 import 'package:yuri_reader/modules/more/settings/track/widgets/track_listile.dart';
 import 'package:yuri_reader/modules/more/widgets/list_tile_widget.dart';
-import 'package:yuri_reader/modules/tracker_library/tracker_library_screen.dart';
 import 'package:yuri_reader/providers/l10n_providers.dart';
 import 'package:yuri_reader/services/trackers/anilist.dart';
 import 'package:yuri_reader/services/trackers/kitsu.dart';
+import 'package:yuri_reader/services/trackers/local_tracker.dart';
 import 'package:yuri_reader/services/trackers/myanimelist.dart';
 import 'package:yuri_reader/services/trackers/simkl.dart';
 import 'package:yuri_reader/services/trackers/trakt_tv.dart';
 import 'package:yuri_reader/utils/extensions/build_context_extensions.dart';
+import 'package:yuri_reader/modules/more/widgets/outlined_field_decoration.dart';
 
 class TrackScreen extends ConsumerWidget {
   const TrackScreen({super.key});
@@ -179,6 +181,26 @@ class TrackScreen extends ConsumerWidget {
                   id: TrackerProviders.trakt.syncId,
                   entries: entries,
                 ),
+                SwitchListTile(
+                  value: entries.any(
+                    (e) => e.syncId == TrackerProviders.local.syncId,
+                  ),
+                  title: Text(l10n.local_tracking),
+                  subtitle: Text(
+                    l10n.local_tracking_desc,
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  onChanged: (on) {
+                    final local = ref.read(
+                      localTrackerProvider(
+                        syncId: TrackerProviders.local.syncId,
+                        itemType: null,
+                        widgetRef: ref,
+                      ).notifier,
+                    );
+                    on ? local.enable() : local.disable();
+                  },
+                ),
                 ListTile(
                   title: Padding(
                     padding: const EdgeInsets.only(bottom: 8),
@@ -288,22 +310,8 @@ Future<void> _showDialogLogin(BuildContext context, WidgetRef ref) async {
                       autofocus: true,
                       onChanged: (_) => setState(updateCanLogin),
                       onFieldSubmitted: (_) => passwordFocusNode.requestFocus(),
-                      decoration: InputDecoration(
+                      decoration: outlinedFieldDecoration(
                         hintText: l10n.email_adress,
-                        filled: false,
-                        contentPadding: const EdgeInsets.all(12),
-                        enabledBorder: OutlineInputBorder(
-                          borderSide: const BorderSide(width: 0.4),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderSide: const BorderSide(),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(5),
-                          borderSide: const BorderSide(),
-                        ),
                       ),
                     ),
                   ),
@@ -323,7 +331,7 @@ Future<void> _showDialogLogin(BuildContext context, WidgetRef ref) async {
                       enableSuggestions: false,
                       autocorrect: false,
                       autofillHints: const [AutofillHints.password],
-                      decoration: InputDecoration(
+                      decoration: outlinedFieldDecoration(
                         hintText: l10n.password,
                         suffixIcon: IconButton(
                           onPressed: () => setState(() {
@@ -334,20 +342,6 @@ Future<void> _showDialogLogin(BuildContext context, WidgetRef ref) async {
                                 ? Icons.visibility_outlined
                                 : Icons.visibility_off_outlined,
                           ),
-                        ),
-                        filled: false,
-                        contentPadding: const EdgeInsets.all(12),
-                        enabledBorder: OutlineInputBorder(
-                          borderSide: const BorderSide(width: 0.4),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        focusedBorder: OutlineInputBorder(
-                          borderSide: const BorderSide(),
-                          borderRadius: BorderRadius.circular(5),
-                        ),
-                        border: OutlineInputBorder(
-                          borderRadius: BorderRadius.circular(5),
-                          borderSide: const BorderSide(),
                         ),
                       ),
                     ),

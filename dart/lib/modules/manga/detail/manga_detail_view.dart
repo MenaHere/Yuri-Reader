@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yuri_reader/eval/model/m_bridge.dart';
@@ -16,6 +16,7 @@ import 'package:yuri_reader/modules/manga/detail/widgets/chapter_filter_list_til
 import 'package:yuri_reader/modules/manga/detail/widgets/detail_app_bar.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/detail_banner.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/manga_info_header.dart';
+import 'package:yuri_reader/modules/manga/detail/widgets/missing_chapters_label.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/split_chapters_dialog.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/chapter_list_tile_widget.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/chapter_sort_list_tile_widget.dart';
@@ -280,31 +281,8 @@ class _MangaDetailViewState extends ConsumerState<MangaDetailView>
                                                                         .bold,
                                                               ),
                                                         ),
-                                                        Builder(
-                                                          builder: (context) {
-                                                            final missing = widget
-                                                                .manga!
-                                                                .missingChapterCount();
-                                                            if (missing <= 0) {
-                                                              return const SizedBox.shrink();
-                                                            }
-                                                            return Text(
-                                                              widget.manga!.itemType !=
-                                                                      ItemType
-                                                                          .anime
-                                                                  ? l10n.missing_chapters(
-                                                                      missing,
-                                                                    )
-                                                                  : l10n.missing_episodes(
-                                                                      missing,
-                                                                    ),
-                                                              style: TextStyle(
-                                                                fontSize: 12,
-                                                                color: Colors
-                                                                    .red[400],
-                                                              ),
-                                                            );
-                                                          },
+                                                        MissingChaptersLabel(
+                                                          manga: widget.manga!,
                                                         ),
                                                       ],
                                                     ),

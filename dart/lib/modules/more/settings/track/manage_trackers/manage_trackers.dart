@@ -1,8 +1,8 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
+import 'package:yuri_reader/models/track.dart';
 import 'package:yuri_reader/models/track_preference.dart';
 import 'package:yuri_reader/modules/malsync/malsync_screen.dart';
-import 'package:yuri_reader/modules/tracker_library/tracker_library_screen.dart';
 import 'package:yuri_reader/modules/widgets/gridview_widget.dart';
 import 'package:yuri_reader/modules/widgets/tracker_account_avatar.dart';
 import 'package:yuri_reader/repositories/track_repository.dart';
@@ -87,7 +87,7 @@ class _ManageTrackersScreenState extends State<ManageTrackersScreen> {
                     padding: const EdgeInsets.only(top: 10),
                     child: Text(
                       trackerPref.syncId == -1
-                          ? 'Local'
+                          ? context.l10n.local
                           : trackInfos(trackerPref.syncId!).$2,
                       style: const TextStyle(
                         fontWeight: FontWeight.bold,

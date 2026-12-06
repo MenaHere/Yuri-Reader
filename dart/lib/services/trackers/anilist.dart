@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
-import 'package:flutter_web_auth_2/flutter_web_auth_2.dart';
+
+import 'package:yuri_reader/services/external_browser.dart';
 import 'package:yuri_reader/eval/model/m_bridge.dart';
 import 'package:yuri_reader/main.dart';
 import 'package:yuri_reader/models/manga.dart';
@@ -15,6 +16,7 @@ import 'package:yuri_reader/modules/more/settings/track/providers/track_provider
 import 'package:yuri_reader/services/yuri_sync/yuri_sync_service.dart';
 import 'package:yuri_reader/services/http/m_client.dart';
 import 'package:yuri_reader/services/discovery/service_availability.dart';
+import 'package:yuri_reader/utils/localized_message.dart';
 import 'base_tracker.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'anilist.g.dart';
@@ -48,12 +50,14 @@ class Anilist extends _$Anilist implements BaseTracker {
         '&redirect_uri=$_redirectUri&response_type=code';
 
     try {
-      final uri = await FlutterWebAuth2.authenticate(
-        url: loginUrl,
+      final uri = await ExternalBrowser.openOAuth(
+        loginUrl,
+        port: 43824,
         callbackUrlScheme: callbackUrlScheme,
       );
 
-      final code = Uri.parse(uri).queryParameters['code'];
+      final code = uri?.queryParameters['code'];
+      if (code == null) return null;
       final response = await http.post(
         Uri.parse('https://anilist.co/api/v2/oauth/token'),
         body: {
@@ -161,28 +165,7 @@ class Anilist extends _$Anilist implements BaseTracker {
       data['Page']['media'] as List,
     );
     return entries
-        .map(
-          (jsonRes) => TrackSearch(
-            libraryId: jsonRes['id'],
-            syncId: syncId,
-            trackingUrl: "",
-            mediaId: jsonRes['id'],
-            summary: jsonRes['description'] ?? "",
-            totalChapter: jsonRes[contentUnit] ?? 0,
-            coverUrl: jsonRes['coverImage']['large'] ?? "",
-            title: jsonRes['title']['userPreferred'],
-            startDate:
-                jsonRes["start_date"] ??
-                DateTime.fromMillisecondsSinceEpoch(
-                  parseDate(jsonRes, 'startDate'),
-                ).toString(),
-            publishingType: "",
-            publishingStatus: jsonRes['status'],
-            score: jsonRes["averageScore"] != null
-                ? jsonRes["averageScore"] * 1.0
-                : 0,
-          ),
-        )
+        .map((jsonRes) => _mediaToTrackSearch(jsonRes, contentUnit))
         .toList();
   }
 
@@ -278,30 +261,31 @@ class Anilist extends _$Anilist implements BaseTracker {
       data['Page']['media'] as List,
     );
     return entries
-        .map(
-          (jsonRes) => TrackSearch(
-            libraryId: jsonRes['id'],
-            syncId: syncId,
-            trackingUrl: "",
-            mediaId: jsonRes['id'],
-            summary: jsonRes['description'] ?? "",
-            totalChapter: jsonRes[contentUnit] ?? 0,
-            coverUrl: jsonRes['coverImage']['large'] ?? "",
-            title: jsonRes['title']['userPreferred'],
-            startDate:
-                jsonRes["start_date"] ??
-                DateTime.fromMillisecondsSinceEpoch(
-                  parseDate(jsonRes, 'startDate'),
-                ).toString(),
-            publishingType: "",
-            publishingStatus: jsonRes['status'],
-            score: jsonRes["averageScore"] != null
-                ? jsonRes["averageScore"] * 1.0
-                : 0,
-          ),
-        )
+        .map((jsonRes) => _mediaToTrackSearch(jsonRes, contentUnit))
         .toList();
   }
+
+  /// A `media` node from a search or ranking query, as a search result.
+  TrackSearch _mediaToTrackSearch(
+    Map<String, dynamic> jsonRes,
+    String contentUnit,
+  ) => TrackSearch(
+    libraryId: jsonRes['id'],
+    syncId: syncId,
+    trackingUrl: "",
+    mediaId: jsonRes['id'],
+    summary: jsonRes['description'] ?? "",
+    totalChapter: jsonRes[contentUnit] ?? 0,
+    coverUrl: jsonRes['coverImage']['large'] ?? "",
+    title: jsonRes['title']['userPreferred'],
+    startDate:
+        jsonRes["start_date"] ??
+        DateTime.fromMillisecondsSinceEpoch(parseDate(jsonRes, 'startDate'))
+            .toString(),
+    publishingType: "",
+    publishingStatus: jsonRes['status'],
+    score: jsonRes["averageScore"] != null ? jsonRes["averageScore"] * 1.0 : 0,
+  );
 
   @override
   Future<List<TrackSearch>> fetchUserData({bool isManga = true}) async {
@@ -324,7 +308,8 @@ class Anilist extends _$Anilist implements BaseTracker {
     final type = isManga ? "MANGA" : "ANIME";
     final contentUnit = isManga ? "chapters" : "episodes";
 
-    final query = '''
+    final query =
+        '''
     query(\$id: Int!) {
       Page {
         mediaList(userId: \$id, type: $type, status: $status, sort: UPDATED_TIME_DESC) {
@@ -493,7 +478,9 @@ class Anilist extends _$Anilist implements BaseTracker {
     final expiresIn = DateTime.fromMillisecondsSinceEpoch(mALOAuth.expiresIn!);
     if (DateTime.now().isAfter(expiresIn)) {
       widgetRef.read(tracksProvider(syncId: syncId).notifier).logout();
-      botToast("Anilist Token expired");
+      botToast(
+        localizedMessage((l10n) => l10n.tracker_token_expired("AniList")),
+      );
       throw Exception("Token expired");
     }
     return mALOAuth.accessToken!;

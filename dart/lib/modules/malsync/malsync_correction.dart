@@ -6,7 +6,6 @@ import 'package:yuri_reader/main.dart';
 import 'package:yuri_reader/models/manga.dart';
 import 'package:yuri_reader/models/track.dart';
 import 'package:yuri_reader/modules/malsync/malsync_style.dart';
-import 'package:yuri_reader/modules/tracker_library/tracker_library_screen.dart';
 import 'package:yuri_reader/services/yuri_sync/yuri_sync_service.dart';
 import 'package:yuri_reader/utils/cached_network.dart';
 

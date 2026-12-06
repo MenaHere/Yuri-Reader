@@ -34,7 +34,6 @@ cp -a "$SRC/." "$OUT/"
 # rust lib name everywhere, but KEPT runtime strings in Dart code
 # (user-data paths, URL schemes, display text, github URLs).
 find "$OUT" -name "*.dart" \
-  ! -path "$OUT/lib/l10n/*" \
   ! -path "$OUT/lib/src/rust/frb_generated.io.dart" \
   -print0 | xargs -0 sed -i \
     -e 's/package:mangayomi/package:yuri_reader/g' \
@@ -123,7 +122,9 @@ if [ "$(grep -c 'compareVersions(info.version,' "$COMPAT_FILE" || true)" -ge 2 ]
     -e "s|^  final info = await PackageInfo.fromPlatform();\$|  final info = (version: _mangayomiBaseVersion);|" \
     "$COMPAT_FILE"
 elif [ "$(grep -c 'compareVersions(appVersion,' "$COMPAT_FILE" || true)" -ge 2 ]; then
-  sed -i -e "s/compareVersions(appVersion,/compareVersions(_mangayomiBaseVersion,/g" \
+  sed -i \
+    -e "/^import 'package:yuri_reader\/utils\/app_version.dart';\$/d" \
+    -e "s/compareVersions(appVersion,/compareVersions(_mangayomiBaseVersion,/g" \
     "$COMPAT_FILE"
 else
   echo "error: no known extension version comparison in fetch_sources_list.dart" >&2

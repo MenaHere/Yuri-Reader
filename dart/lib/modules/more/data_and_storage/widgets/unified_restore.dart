@@ -4,7 +4,7 @@ import 'dart:io';
 import 'package:archive/archive_io.dart';
 import 'package:bot_toast/bot_toast.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:path/path.dart' as p;
 import 'package:yuri_reader/eval/model/m_bridge.dart';
@@ -19,6 +19,8 @@ import 'package:yuri_reader/modules/more/settings/sync/providers/sync_providers.
 import 'package:yuri_reader/modules/more/widgets/dialog_actions.dart';
 import 'package:yuri_reader/providers/l10n_providers.dart';
 import 'package:yuri_reader/utils/constant.dart';
+import 'package:yuri_reader/utils/error_toast.dart';
+import 'package:yuri_reader/utils/log/logger.dart';
 import 'package:yuri_reader/utils/extensions/build_context_extensions.dart';
 
 /// Whether there's a sync server configured to ask about (regardless of
@@ -56,8 +58,7 @@ Future<bool> performRestore(BuildContext context, WidgetRef ref) async {
         backupType == BackupType.neko;
 
     if (backupType == BackupType.mangayomi) {
-      await _performMangayomiRestore(context, ref, path);
-      return true;
+      return await _performMangayomiRestore(context, ref, path);
     }
 
     if (!isMihonFamily) {
@@ -161,9 +162,14 @@ Future<bool> performRestore(BuildContext context, WidgetRef ref) async {
             description: resultDescription,
           ),
         );
-      } catch (e) {
-        debugPrint('[Restore] could not write the safety snapshot: $e');
+      } catch (e, s) {
         safetyBackupPath = null;
+        recordError(
+          e,
+          stack: s,
+          source: "safety_backup",
+          level: LogLevel.warning,
+        );
       }
 
       // false, not a bare return: performRestore reports whether anything was
@@ -188,8 +194,8 @@ Future<bool> performRestore(BuildContext context, WidgetRef ref) async {
 
     _showImportResultToast(context, ref, resultDescription, safetyBackupPath);
     return true;
-  } catch (e) {
-    botToast("Error restoring backup: $e");
+  } catch (e, s) {
+    toastError(e, stack: s, source: 'restore');
     if (safetyBackupPath != null && context.mounted) {
       offerLibraryRollback(context, ref, safetyBackupPath);
     }
@@ -341,7 +347,7 @@ Future<File> _writeTempMangayomiBackup(Map<String, dynamic> backup) async {
 /// Native mangayomi-format restore, with the same merge/replace choice and
 /// category/source conflict resolution the Mihon-family path already has -
 /// the dialogs below are shared with it, not duplicated.
-Future<void> _performMangayomiRestore(
+Future<bool> _performMangayomiRestore(
   BuildContext context,
   WidgetRef ref,
   String path,
@@ -351,11 +357,17 @@ Future<void> _performMangayomiRestore(
     final Map<String, dynamic> backup;
     try {
       backup = await decodeMangayomiBackup(path, context);
-    } catch (e) {
+    } catch (e, s) {
+      recordError(
+        e,
+        stack: s,
+        source: 'restore_decode',
+        level: LogLevel.warning,
+      );
       if (context.mounted) botToast("$e");
-      return;
+      return false;
     }
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     final l10n = context.l10n;
     final preview = previewMangayomiBackup(backup);
 
@@ -364,36 +376,45 @@ Future<void> _performMangayomiRestore(
       title: 'Restore Mangayomi backup into YuriReader',
       sourceLabel: 'this Mangayomi backup',
     );
-    if (keepExisting == null || !context.mounted) return;
+    if (keepExisting == null || !context.mounted) return false;
 
     var categoryDecisions = const <String, bool>{};
     var sourceDecisions = const <String, int>{};
 
     if (keepExisting && preview.conflictingCategories.isNotEmpty) {
-      if (!context.mounted) return;
+      if (!context.mounted) return false;
       final decisions = await _resolveCategoryConflicts(
         context,
         preview.conflictingCategories,
       );
-      if (decisions == null || !context.mounted) return;
+      if (decisions == null || !context.mounted) return false;
       categoryDecisions = decisions;
     }
 
     if (preview.unmatchedSourceNames.isNotEmpty) {
-      if (!context.mounted) return;
+      if (!context.mounted) return false;
       final decisions = await _resolveSourceConflicts(
         context,
         preview.unmatchedSourceNames,
       );
-      if (decisions == null || !context.mounted) return;
+      if (decisions == null || !context.mounted) return false;
       sourceDecisions = decisions;
     }
 
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     final proceed = keepExisting
         ? await _confirmImportSummary(context, preview)
         : await _confirmReplaceSummary(context, preview);
-    if (proceed != true || !context.mounted) return;
+    if (proceed != true || !context.mounted) return false;
+
+    // Same question the other backup formats ask: a restore that the sync
+    // server is never told about leaves the server on the old library.
+    bool? syncAfterRestore;
+    final (hasServer, syncOn) = _syncState(ref);
+    if (hasServer) {
+      syncAfterRestore = await confirmSyncAfterRestore(context, syncOn: syncOn);
+      if (!context.mounted) return false;
+    }
 
     final resultDescription = keepExisting
         ? l10n.import_result_message(
@@ -405,7 +426,7 @@ Future<void> _performMangayomiRestore(
             preview.newSeriesCount + preview.updatedSeriesCount,
           );
 
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     showBusyDialog(context, l10n.restoring_backup);
     try {
       try {
@@ -417,12 +438,17 @@ Future<void> _performMangayomiRestore(
             description: resultDescription,
           ),
         );
-      } catch (e) {
-        debugPrint('[Restore] could not write the safety snapshot: $e');
+      } catch (e, s) {
         safetyBackupPath = null;
+        recordError(
+          e,
+          stack: s,
+          source: "safety_backup",
+          level: LogLevel.warning,
+        );
       }
 
-      if (!context.mounted) return;
+      if (!context.mounted) return false;
       await ref.watch(
         doRestoreProvider(
           path: path,
@@ -431,20 +457,23 @@ Future<void> _performMangayomiRestore(
           categoryDecisions: categoryDecisions,
           sourceDecisions: sourceDecisions,
           decodedMangayomiBackup: backup,
+          syncAfterRestore: syncAfterRestore,
         ).future,
       );
     } finally {
       if (context.mounted) hideBusyDialog(context);
     }
-    if (!context.mounted) return;
+    if (!context.mounted) return false;
     ref.invalidate(lastLibrarySnapshotProvider);
 
     _showImportResultToast(context, ref, resultDescription, safetyBackupPath);
-  } catch (e) {
-    botToast("Error restoring backup: $e");
+    return true;
+  } catch (e, s) {
+    toastError(e, stack: s, source: 'restore');
     if (safetyBackupPath != null && context.mounted) {
       offerLibraryRollback(context, ref, safetyBackupPath);
     }
+    return false;
   }
 }
 

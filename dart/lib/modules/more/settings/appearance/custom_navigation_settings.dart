@@ -1,9 +1,10 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yuri_reader/modules/main_view/providers/tv_mode_provider.dart';
 import 'package:yuri_reader/modules/more/settings/appearance/appearance_screen.dart';
 import 'package:yuri_reader/modules/more/settings/reader/providers/reader_state_provider.dart';
 import 'package:yuri_reader/providers/l10n_providers.dart';
+import 'package:yuri_reader/utils/platform_utils.dart';
 
 /// The names of the fork's own navigation items. `navigationItems` holds
 /// upstream's; these are added here rather than there so the fork does not
@@ -37,16 +38,15 @@ class _CustomNavigationSettingsState
             padding: const EdgeInsets.symmetric(vertical: 10),
             child: Column(
               children: [
-                SwitchListTile(
-                  value: ref.watch(animeOnlyTvModeProvider),
-                  title: const Text('Anime-only TV layout'),
-                  subtitle: const Text(
-                    'Hide the manga & novel libraries (on by default on TV)',
+                if (isTv)
+                  SwitchListTile(
+                    value: ref.watch(animeOnlyTvModeProvider),
+                    title: Text(context.l10n.anime_only_tv_layout),
+                    subtitle: Text(context.l10n.anime_only_nav_subtitle),
+                    onChanged: (value) {
+                      ref.read(animeOnlyTvModeProvider.notifier).set(value);
+                    },
                   ),
-                  onChanged: (value) {
-                    ref.read(animeOnlyTvModeProvider.notifier).set(value);
-                  },
-                ),
                 SwitchListTile(
                   value: mergeLibraryNavMobile,
                   title: Text(context.l10n.merge_library_nav_mobile),
@@ -101,22 +101,21 @@ class _CustomNavigationSettingsState
             );
           },
           onReorderItem: (oldIndex, newIndex) {
+            final reordered = navigationOrder.toList();
             if (oldIndex < newIndex) {
-              final draggedItem = navigationOrder[oldIndex];
+              final draggedItem = reordered[oldIndex];
               for (var i = oldIndex; i < newIndex - 1; i++) {
-                navigationOrder[i] = navigationOrder[i + 1];
+                reordered[i] = reordered[i + 1];
               }
-              navigationOrder[newIndex - 1] = draggedItem;
+              reordered[newIndex - 1] = draggedItem;
             } else {
-              final draggedItem = navigationOrder[oldIndex];
+              final draggedItem = reordered[oldIndex];
               for (var i = oldIndex; i > newIndex; i--) {
-                navigationOrder[i] = navigationOrder[i - 1];
+                reordered[i] = reordered[i - 1];
               }
-              navigationOrder[newIndex] = draggedItem;
+              reordered[newIndex] = draggedItem;
             }
-            ref
-                .read(navigationOrderStateProvider.notifier)
-                .set(navigationOrder);
+            ref.read(navigationOrderStateProvider.notifier).set(reordered);
           },
         ),
       ),

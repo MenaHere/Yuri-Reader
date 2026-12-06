@@ -8,11 +8,10 @@ import 'package:bot_toast/bot_toast.dart';
 import 'package:desktop_webview_window/desktop_webview_window.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:flutter_inappwebview/flutter_inappwebview.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:hive_flutter/adapters.dart';
 import 'package:intl/date_symbol_data_local.dart';
 import 'package:isar_community/isar.dart';
 import 'package:yuri_reader/eval/model/m_bridge.dart';
@@ -23,7 +22,6 @@ import 'package:yuri_reader/models/source.dart';
 import 'package:yuri_reader/repositories/custom_button_repository.dart';
 import 'package:yuri_reader/repositories/track_repository.dart';
 import 'package:yuri_reader/models/track.dart' as track;
-import 'package:yuri_reader/models/track_search.dart';
 import 'package:yuri_reader/modules/manga/detail/providers/track_state_providers.dart';
 import 'package:yuri_reader/modules/malsync/malsync_flash.dart';
 import 'package:yuri_reader/modules/more/data_and_storage/providers/storage_usage.dart';
@@ -38,6 +36,7 @@ import 'package:yuri_reader/modules/onboarding/providers/onboarding_state_provid
 import 'package:yuri_reader/providers/storage_provider.dart';
 import 'package:yuri_reader/router/router.dart';
 import 'package:yuri_reader/modules/more/settings/appearance/providers/theme_mode_state_provider.dart';
+import 'package:yuri_reader/l10n/app_delegates.dart';
 import 'package:yuri_reader/l10n/generated/app_localizations.dart';
 import 'package:yuri_reader/services/library_updater.dart';
 import 'package:yuri_reader/services/sync_server.dart';
@@ -53,8 +52,18 @@ import 'package:yuri_reader/utils/client_id.dart';
 import 'package:yuri_reader/utils/platform_utils.dart';
 import 'package:yuri_reader/utils/url_protocol/api.dart';
 import 'package:yuri_reader/modules/more/settings/appearance/providers/theme_provider.dart';
+import 'package:flutter_foreground_task/flutter_foreground_task.dart';
 import 'package:yuri_reader/modules/library/providers/file_scanner.dart';
+import 'package:yuri_reader/repositories/chapter_repository.dart';
+import 'package:yuri_reader/services/background_work/background_work.dart';
+import 'package:yuri_reader/services/background_work/download_work.dart';
+import 'package:yuri_reader/modules/manga/download/providers/download_gate.dart';
+import 'package:yuri_reader/utils/extensions/chapter_extensions.dart';
 import 'package:yuri_reader/modules/more/settings/security/providers/security_state_provider.dart';
+import 'package:yuri_reader/modules/more/settings/security/providers/app_lock_delay_provider.dart';
+import 'package:yuri_reader/modules/more/settings/security/providers/secure_screen_provider.dart';
+import 'package:yuri_reader/services/secure_screen.dart';
+import 'package:yuri_reader/utils/app_lock.dart';
 import 'package:yuri_reader/modules/more/settings/security/app_lock_screen.dart';
 import 'package:yuri_reader/services/yuri_sync/yuri_sync_service.dart';
 import 'package:media_kit/media_kit.dart';
@@ -156,9 +165,22 @@ void main(List<String> args) async {
               debugPrint('[Startup] crash-report init skipped: $error');
             }),
       );
-      isar = await storage.initDB(null, inspector: kDebugMode);
-      runApp(ProviderScope(child: MyApp(), retry: (retryCount, error) => null));
-      unawaited(_postLaunchInit(storage));
+      Object? startupError;
+      try {
+        isar = await storage.initDB(null, inspector: kDebugMode);
+      } catch (e, st) {
+        AppLogger.log('DB init failed: $e\n$st', logLevel: LogLevel.error);
+        startupError = e;
+      }
+      // The background work notification's buttons reach the app through
+      // this port.
+      if (Platform.isAndroid) FlutterForegroundTask.initCommunicationPort();
+      runApp(
+        startupError != null
+            ? _StartupErrorApp(error: startupError.toString())
+            : ProviderScope(child: MyApp(), retry: (retryCount, error) => null),
+      );
+      if (startupError == null) unawaited(_postLaunchInit(storage));
     },
     (Object error, StackTrace stack) {
       AppLogger.log(
@@ -174,6 +196,59 @@ void main(List<String> args) async {
   );
 }
 
+/// Stands in for the app when the database cannot be opened, so the failure is
+/// readable instead of a blank window.
+class _StartupErrorApp extends StatelessWidget {
+  final String error;
+  const _StartupErrorApp({required this.error});
+
+  @override
+  Widget build(BuildContext context) {
+    return MaterialApp(
+      home: Scaffold(
+        body: Center(
+          child: Padding(
+            padding: const EdgeInsets.all(24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Icon(Icons.error_outline, size: 64, color: Colors.red),
+                const SizedBox(height: 16),
+                const Text(
+                  'Failed to start Yuri-Reader',
+                  style: TextStyle(fontSize: 18, fontWeight: FontWeight.bold),
+                ),
+                const SizedBox(height: 8),
+                SelectableText(
+                  error,
+                  style: const TextStyle(fontFamily: 'monospace', fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// The tracker library cache moved from Hive to Isar. Remove the box Hive
+/// left behind, in the directory `Hive.initFlutter` used to open it.
+Future<void> _deleteLegacyHiveCache() async {
+  try {
+    final docs = await getApplicationDocumentsDirectory();
+    final dir = Platform.isAndroid
+        ? docs.path
+        : p.join(
+            docs.path,
+            isApple ? "databases" : p.join("Mangayomi", "databases"),
+          );
+    for (final name in ["tracker_library.hive", "tracker_library.lock"]) {
+      final file = File(p.join(dir, name));
+      if (await file.exists()) await file.delete();
+    }
+  } catch (_) {}
+}
 
 Future<void> _postLaunchInit(StorageProvider storage) async {
   await AppLogger.init();
@@ -182,12 +257,7 @@ Future<void> _postLaunchInit(StorageProvider storage) async {
   // six empty indexed lookups, so there's no real cost to checking again.
   unawaited(backfillMissingClientIds());
   unawaited(MDownloader.initializeIsolatePool(poolSize: 6));
-  final docs = await getApplicationDocumentsDirectory();
-  final hivePath = isApple
-      ? "databases"
-      : p.join(StorageProvider.dataDirName(docs.path), "databases");
-  await Hive.initFlutter(Platform.isAndroid ? "" : hivePath);
-  Hive.registerAdapter(TrackSearchAdapter());
+  unawaited(_deleteLegacyHiveCache());
   if (isDesktop && !kDebugMode) {
     discordRpc = DiscordRPC(applicationId: "1395040506677039157");
     await discordRpc?.initialize();
@@ -229,12 +299,22 @@ class _MyAppState extends ConsumerState<MyApp>
   StreamSubscription<Uri>? _linkSubscription;
   Uri? lastUri;
 
+  /// When the app last left the screen, for the lock delay.
+  DateTime? _backgroundedAt;
+
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     if (!isMobile) windowManager.addListener(this);
     initializeDateFormatting();
+    // The secure-screen flag follows the setting and incognito mode.
+    ref.listenManual(
+      secureScreenOnProvider,
+      (_, secure) => SecureScreen.apply(secure),
+      fireImmediately: true,
+    );
+    _initBackgroundWork();
     customDns = ref.read(customDnsStateProvider);
     _initDeepLinks();
     _setupMpvConfig();
@@ -307,12 +387,23 @@ class _MyAppState extends ConsumerState<MyApp>
       if (Platform.isLinux) {
         return;
       }
-      // Lock the app when going to background (if lock is enabled)
+      // Lock the app when going to background (if lock is enabled), or note
+      // when it left for a lock delay to count from.
+      _backgroundedAt ??= DateTime.now();
       final lockEnabled = ref.read(appLockEnabledStateProvider);
-      if (lockEnabled) {
+      if (lockEnabled && ref.read(appLockDelayStateProvider) == 0) {
         ref.read(appUnlockedStateProvider.notifier).lock();
       }
     } else if (state == AppLifecycleState.resumed) {
+      if (ref.read(appLockEnabledStateProvider) &&
+          shouldLockOnResume(
+            delayMinutes: ref.read(appLockDelayStateProvider),
+            backgroundedAt: _backgroundedAt,
+            now: DateTime.now(),
+          )) {
+        ref.read(appUnlockedStateProvider.notifier).lock();
+      }
+      _backgroundedAt = null;
       // Launch is the other trigger for the scheduled refresh, so without this
       // a session that stays open for days - a desktop one, typically - would
       // never run one. The interval check makes this a no-op the rest of the
@@ -338,7 +429,7 @@ class _MyAppState extends ConsumerState<MyApp>
       themeMode: themeMode,
       debugShowCheckedModeBanner: false,
       locale: locale,
-      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      localizationsDelegates: appLocalizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       builder: (context, child) {
         Widget content = child ?? const SizedBox.shrink();
@@ -426,8 +517,27 @@ class _MyAppState extends ConsumerState<MyApp>
     );
   }
 
+  /// The notification shown while the app works in the background, and what
+  /// its buttons do.
+  void _initBackgroundWork() {
+    DownloadWork.instance.start();
+    FlutterForegroundTask.addTaskDataCallback(BackgroundWork.handleAction);
+    BackgroundWork.onAction = (action) {
+      switch (action) {
+        case 'stop_library_update':
+          ref.read(libraryUpdateProvider.notifier).requestCancel();
+        case 'cancel_downloads':
+          for (final id in scheduledDownloads.value) {
+            chapterRepository.findByIdSync(id)?.cancelDownloads(id);
+          }
+      }
+    };
+  }
+
   @override
   void dispose() {
+    DownloadWork.instance.dispose();
+    FlutterForegroundTask.removeTaskDataCallback(BackgroundWork.handleAction);
     WidgetsBinding.instance.removeObserver(this);
     if (!isMobile) {
       windowManager.removeListener(this);
@@ -540,19 +650,50 @@ class _MyAppState extends ConsumerState<MyApp>
           final context = navigatorKey.currentContext;
           if (context == null || !context.mounted) return;
           final l10n = context.l10n;
+          // repo_name and repo_url are only labels the link chooses for
+          // itself; the *_url lists are what actually gets installed. Show
+          // those, or a link can borrow a trusted repo's name for its own.
+          final sourcesToAdd = [
+            for (final url in mangaRepoUrls ?? const <String>[])
+              (l10n.manga, url),
+            for (final url in animeRepoUrls ?? const <String>[])
+              (l10n.anime, url),
+            for (final url in novelRepoUrls ?? const <String>[])
+              (l10n.novel, url),
+          ];
+          if (sourcesToAdd.isEmpty) return;
           showDialog(
             context: navigatorKey.currentContext!,
             builder: (BuildContext context) {
               return AlertDialog(
                 title: Text(l10n.add_repo),
-                content: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(l10n.label_value(l10n.name, repoName ?? l10n.unknown)),
-                    const SizedBox(height: 8),
-                    Text(l10n.label_value(l10n.url, repoUrl ?? l10n.unknown)),
-                  ],
+                content: SingleChildScrollView(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        l10n.label_value(l10n.name, repoName ?? l10n.unknown),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(l10n.label_value(l10n.url, repoUrl ?? l10n.unknown)),
+                      const SizedBox(height: 16),
+                      Text(l10n.add_repo_sources_to_add),
+                      const SizedBox(height: 4),
+                      for (final (type, url) in sourcesToAdd)
+                        Padding(
+                          padding: const EdgeInsets.only(top: 4),
+                          child: SelectableText(l10n.label_value(type, url)),
+                        ),
+                      const SizedBox(height: 16),
+                      Text(
+                        l10n.add_repo_warning,
+                        style: TextStyle(
+                          color: Theme.of(context).colorScheme.error,
+                        ),
+                      ),
+                    ],
+                  ),
                 ),
                 actions: [
                   TextButton(
@@ -634,24 +775,66 @@ class _MyAppState extends ConsumerState<MyApp>
           }
           final l10n = context.l10n;
           for (final buttonRaw in buttonDataRaw) {
-            final buttonData = jsonDecode(
-              utf8.decode(base64.decode(buttonRaw)),
-            );
+            final Object? buttonData;
+            try {
+              buttonData = jsonDecode(utf8.decode(base64.decode(buttonRaw)));
+            } catch (_) {
+              continue;
+            }
             if (buttonData is Map<String, dynamic>) {
               final customButton = CustomButton.fromJson(buttonData);
+              // The button's code becomes an mpv Lua script, which can touch
+              // the filesystem and spawn processes. Show every line of it
+              // before it is saved, not just the title the link picked.
+              final codeSections = [
+                (l10n.custom_buttons_js_code, customButton.codePress),
+                (l10n.custom_buttons_js_code_long, customButton.codeLongPress),
+                (l10n.custom_buttons_startup, customButton.codeStartup),
+              ].where((s) => s.$2?.trim().isNotEmpty ?? false);
               await showDialog(
                 context: navigatorKey.currentContext!,
                 builder: (BuildContext context) {
                   return AlertDialog(
                     title: Text(l10n.custom_buttons_add),
-                    content: Column(
-                      mainAxisSize: MainAxisSize.min,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          "${l10n.name}: ${customButton.title ?? 'Unknown'}",
-                        ),
-                      ],
+                    content: SingleChildScrollView(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            l10n.label_value(
+                              l10n.name,
+                              customButton.title ?? l10n.unknown,
+                            ),
+                          ),
+                          const SizedBox(height: 16),
+                          Text(
+                            l10n.custom_buttons_add_warning,
+                            style: TextStyle(
+                              color: Theme.of(context).colorScheme.error,
+                            ),
+                          ),
+                          for (final (label, code) in codeSections) ...[
+                            const SizedBox(height: 16),
+                            Text(label),
+                            const SizedBox(height: 4),
+                            Container(
+                              width: double.infinity,
+                              padding: const EdgeInsets.all(8),
+                              color: Theme.of(context)
+                                  .colorScheme
+                                  .surfaceContainerHighest,
+                              child: SelectableText(
+                                code!,
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 12,
+                                ),
+                              ),
+                            ),
+                          ],
+                        ],
+                      ),
                     ),
                     actions: [
                       TextButton(
@@ -687,8 +870,8 @@ class _MyAppState extends ConsumerState<MyApp>
   Future<bool> _checkValidUrls(List<String> urls) async {
     final http = MClient.init(reqcopyWith: {'useDartHttpClient': true});
     for (final url in urls) {
-      final req = await http.get(Uri.parse(url));
       try {
+        final req = await http.get(Uri.parse(url));
         final sourceList = (jsonDecode(req.body) as List).map(
           (e) => Source.fromJson(e),
         );

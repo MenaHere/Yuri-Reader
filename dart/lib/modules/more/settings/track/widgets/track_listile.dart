@@ -1,9 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
+import 'package:yuri_reader/providers/l10n_providers.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:yuri_reader/models/track_preference.dart';
 import 'package:yuri_reader/modules/more/settings/track/providers/track_providers.dart';
-import 'package:yuri_reader/providers/l10n_providers.dart';
-import 'package:yuri_reader/utils/extensions/build_context_extensions.dart';
+import 'package:yuri_reader/modules/more/widgets/dialog_actions.dart';
 import 'package:yuri_reader/utils/constant.dart';
 
 class TrackListile extends ConsumerWidget {
@@ -27,10 +27,10 @@ class TrackListile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final l10n = context.l10n;
     final bool isLogged = entries
         .where((element) => element.syncId == id)
         .isNotEmpty;
-    final l10n = l10nLocalizations(context)!;
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 5),
       child: ListTile(
@@ -62,66 +62,19 @@ class TrackListile extends ConsumerWidget {
                 ],
               ),
         onTap: isLogged
-            ? () {
-                showDialog(
-                  context: context,
-                  builder: (context) {
-                    return AlertDialog(
-                      title: Text(l10n.log_out_from(trackInfos(id).$2)),
-                      actions: [
-                        Row(
-                          mainAxisAlignment: MainAxisAlignment.end,
-                          children: [
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.transparent,
-                                shadowColor: Colors.transparent,
-                                surfaceTintColor: Colors.transparent,
-                                shape: RoundedRectangleBorder(
-                                  side: BorderSide(
-                                    color: context.secondaryColor,
-                                  ),
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                              ),
-                              onPressed: () {
-                                Navigator.pop(context);
-                              },
-                              child: Text(
-                                l10n.cancel,
-                                style: TextStyle(color: context.secondaryColor),
-                              ),
-                            ),
-                            const SizedBox(width: 15),
-                            ElevatedButton(
-                              style: ElevatedButton.styleFrom(
-                                backgroundColor: Colors.red.withValues(
-                                  alpha: 0.7,
-                                ),
-                              ),
-                              onPressed: () {
-                                ref
-                                    .read(tracksProvider(syncId: id).notifier)
-                                    .logout();
-                                Navigator.pop(context);
-                              },
-                              child: Text(
-                                l10n.log_out,
-                                style: TextStyle(color: context.secondaryColor),
-                              ),
-                            ),
-                          ],
-                        ),
-                      ],
-                    );
-                  },
-                );
-              }
+            ? () => showLogOutDialog(
+                context,
+                serviceName: trackInfos(id).$2,
+                onLogOut: () =>
+                    ref.read(tracksProvider(syncId: id).notifier).logout(),
+              )
             : onTap,
-        title: Text(
-          text ?? trackInfos(id).$2,
-          style: TextStyle(fontSize: text != null ? 13 : null),
-        ),
+        // The tracker is always named: with only its logo to tell them apart,
+        // a series' sheet listed the same "Add tracking" once per tracker.
+        title: Text(trackInfos(id).$2),
+        subtitle: text != null
+            ? Text(text!, style: const TextStyle(fontSize: 13))
+            : null,
       ),
     );
   }

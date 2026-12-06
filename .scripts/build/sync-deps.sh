@@ -16,7 +16,7 @@
 # Prints "pubspec.yaml: unchanged" or "pubspec.yaml: synced".
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 SRC="${SRC:-$ROOT/dart/vendor/mangayomi}"
 DST="$ROOT/dart/pubspec.yaml"
 

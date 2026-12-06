@@ -1,7 +1,8 @@
 import 'dart:async';
 import 'dart:io';
+
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:isar_community/isar.dart';
 import 'package:yuri_reader/main.dart';
@@ -17,7 +18,8 @@ import 'package:yuri_reader/modules/malsync/malsync_panel.dart';
 import 'package:yuri_reader/router/router.dart';
 import 'package:yuri_reader/utils/extensions/manga_extensions.dart';
 import 'package:yuri_reader/modules/more/settings/track/providers/track_providers.dart';
-import 'package:yuri_reader/modules/tracker_library/tracker_library_screen.dart';
+// The id list this app tracks with (MAL-Sync is one of its rows) is the app's
+// own; upstream put a different one in models/track.dart.
 import 'package:yuri_reader/providers/storage_provider.dart';
 import 'package:yuri_reader/services/download_manager/download_isolate_pool.dart';
 import 'package:yuri_reader/services/yuri_sync/yuri_sync_service.dart';
@@ -243,22 +245,9 @@ extension ChapterExtension on Chapter {
             }
           }
         }
-        if (kDebugMode) {
-          debugPrint(
-            '[TrackUpdate]   native update -> '
-            'lastChapterRead=${track.lastChapterRead} '
-            'status=${track.status}',
-          );
-        }
-        ref
-            .read(
-              trackStateProvider(
-                track: track,
-                itemType: manga.itemType,
-                widgetRef: ref,
-              ).notifier,
-            )
-            .updateManga();
+        // Not on this ref: the reader or player it may belong to can close
+        // before the tracker answers.
+        ref.read(trackerSyncProvider).update(track, manga.itemType);
       }
     }
   }

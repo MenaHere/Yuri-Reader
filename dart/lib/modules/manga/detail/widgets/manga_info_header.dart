@@ -1,8 +1,9 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:yuri_reader/eval/model/m_bridge.dart';
+import 'package:yuri_reader/l10n/generated/app_localizations.dart';
 import 'package:yuri_reader/models/manga.dart';
 import 'package:yuri_reader/models/track.dart';
 import 'package:yuri_reader/models/track_preference.dart';
@@ -11,19 +12,21 @@ import 'package:yuri_reader/modules/library/providers/local_archive.dart';
 import 'package:yuri_reader/modules/malsync/malsync_arrow.dart';
 import 'package:yuri_reader/modules/malsync/malsync_correction.dart';
 import 'package:yuri_reader/modules/malsync/malsync_panel.dart';
+import 'package:yuri_reader/modules/manga/detail/providers/state_providers.dart';
+import 'package:yuri_reader/modules/manga/home/providers/genre_request_provider.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/manga_cover_viewer.dart';
+import 'package:yuri_reader/modules/manga/detail/widgets/missing_chapters_label.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/readmore.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/split_chapters_dialog.dart';
 import 'package:yuri_reader/modules/manga/detail/widgets/tracking_menu.dart';
 import 'package:yuri_reader/modules/more/providers/algorithm_weights_state_provider.dart';
-import 'package:yuri_reader/modules/tracker_library/tracker_library_screen.dart';
 import 'package:yuri_reader/modules/widgets/custom_extended_image_provider.dart';
 import 'package:yuri_reader/providers/l10n_providers.dart';
 import 'package:yuri_reader/repositories/manga_repository.dart';
 import 'package:yuri_reader/repositories/track_repository.dart';
+import 'package:yuri_reader/services/discovery/media_lookup_context.dart';
 import 'package:yuri_reader/utils/constant.dart';
 import 'package:yuri_reader/utils/extensions/build_context_extensions.dart';
-import 'package:yuri_reader/utils/extensions/manga_extensions.dart';
 import 'package:yuri_reader/utils/extensions/string_extensions.dart';
 import 'package:yuri_reader/utils/global_style.dart';
 import 'package:yuri_reader/utils/headers.dart';
@@ -136,107 +139,7 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                                 i < widget.manga.genre!.length;
                                 i++
                               )
-                                Padding(
-                                  padding: const EdgeInsets.only(
-                                    left: 2,
-                                    right: 2,
-                                    bottom: 5,
-                                  ),
-                                  child: SizedBox(
-                                    height: 30,
-                                    child: PopupMenuButton(
-                                      popUpAnimationStyle: popupAnimationStyle,
-                                      itemBuilder: (context) {
-                                        return [
-                                          // 48 rather than 40: these are the
-                                          // only two menu rows in the app that
-                                          // set their own height, and 40 is
-                                          // under the minimum target on both
-                                          // Material and Apple.
-                                          PopupMenuItem<int>(
-                                            height: 48,
-                                            value: 0,
-                                            child: Text(
-                                              context.l10n.genre_search_library,
-                                            ),
-                                          ),
-                                          PopupMenuItem<int>(
-                                            height: 48,
-                                            value: 1,
-                                            child: Text(
-                                              context.l10n.genre_search_source,
-                                            ),
-                                          ),
-                                        ];
-                                      },
-                                      onSelected: (value) async {
-                                        final source = getSource(
-                                          widget.manga.lang!,
-                                          widget.manga.source!,
-                                          widget.manga.sourceId,
-                                        );
-                                        if (source == null) {
-                                          botToast(l10n.source_not_added);
-                                          return;
-                                        }
-                                        if (value == 0) {
-                                          final genre = widget.manga.genre![i];
-                                          switch (widget.manga.itemType) {
-                                            case ItemType.manga:
-                                              context.pushReplacement(
-                                                '/MangaLibrary',
-                                                extra: genre,
-                                              );
-                                              break;
-                                            case ItemType.anime:
-                                              context.pushReplacement(
-                                                '/AnimeLibrary',
-                                                extra: genre,
-                                              );
-                                              break;
-                                            case ItemType.novel:
-                                              context.pushReplacement(
-                                                '/NovelLibrary',
-                                                extra: genre,
-                                              );
-                                              break;
-                                          }
-                                        } else {
-                                          context.pushReplacement(
-                                            '/mangaHome',
-                                            extra: (source, false),
-                                          );
-                                        }
-                                      },
-                                      child: ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          elevation: 0,
-                                          backgroundColor: Colors.grey
-                                              .withValues(alpha: 0.2),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              5,
-                                            ),
-                                          ),
-                                        ),
-                                        onPressed: null,
-                                        child: Text(
-                                          widget.manga.genre![i],
-                                          style: TextStyle(
-                                            // 11 is the chip step. 11.5 is not
-                                            // on the scale and renders
-                                            // inconsistently across platforms.
-                                            fontSize: 11,
-                                            // The theme already answers this;
-                                            // picking black or white by hand
-                                            // ignores the palette.
-                                            color: context.textColor,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                ),
+                                _genreChip(i, l10n),
                             ],
                           )
                         : SingleChildScrollView(
@@ -249,42 +152,7 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                                   i < widget.manga.genre!.length;
                                   i++
                                 )
-                                  Padding(
-                                    padding: const EdgeInsets.only(
-                                      left: 2,
-                                      right: 2,
-                                      bottom: 5,
-                                    ),
-                                    child: SizedBox(
-                                      height: 30,
-                                      child: ElevatedButton(
-                                        style: ElevatedButton.styleFrom(
-                                          elevation: 0,
-                                          backgroundColor: Colors.grey
-                                              .withValues(alpha: 0.2),
-                                          shape: RoundedRectangleBorder(
-                                            borderRadius: BorderRadius.circular(
-                                              5,
-                                            ),
-                                          ),
-                                        ),
-                                        onPressed: () {},
-                                        child: Text(
-                                          widget.manga.genre![i],
-                                          style: TextStyle(
-                                            // 11 is the chip step. 11.5 is not
-                                            // on the scale and renders
-                                            // inconsistently across platforms.
-                                            fontSize: 11,
-                                            // The theme already answers this;
-                                            // picking black or white by hand
-                                            // ignores the palette.
-                                            color: context.textColor,
-                                          ),
-                                        ),
-                                      ),
-                                    ),
-                                  ),
+                                  _genreChip(i, l10n),
                               ],
                             ),
                           ),
@@ -323,25 +191,7 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
                                         fontWeight: FontWeight.bold,
                                       ),
                                     ),
-                                    Builder(
-                                      builder: (context) {
-                                        final missing = widget.manga
-                                            .missingChapterCount();
-                                        if (missing <= 0) {
-                                          return const SizedBox.shrink();
-                                        }
-                                        return Text(
-                                          widget.manga.itemType !=
-                                                  ItemType.anime
-                                              ? l10n.missing_chapters(missing)
-                                              : l10n.missing_episodes(missing),
-                                          style: TextStyle(
-                                            fontSize: 12,
-                                            color: Colors.red[400],
-                                          ),
-                                        );
-                                      },
-                                    ),
+                                    MissingChaptersLabel(manga: widget.manga),
                                   ],
                                 ),
                               ),
@@ -407,6 +257,48 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
         ),
       ],
     );
+  }
+
+  Widget _genreChip(int index, AppLocalizations l10n) {
+    return DetailGenreChip(
+      label: widget.manga.genre![index],
+      libraryLabel: l10n.genre_search_library,
+      sourceLabel: l10n.genre_search_source,
+      onSelected: (value) => _selectGenre(index, value, l10n),
+    );
+  }
+
+  void _selectGenre(int index, int value, AppLocalizations l10n) {
+    final genre = widget.manga.genre![index];
+    if (value == 0) {
+      switch (widget.manga.itemType) {
+        case ItemType.manga:
+          context.pushReplacement('/MangaLibrary', extra: genre);
+          break;
+        case ItemType.anime:
+          context.pushReplacement('/AnimeLibrary', extra: genre);
+          break;
+        case ItemType.novel:
+          context.pushReplacement('/NovelLibrary', extra: genre);
+          break;
+      }
+      return;
+    }
+
+    final source = getSource(
+      widget.manga.lang!,
+      widget.manga.source!,
+      widget.manga.sourceId,
+    );
+    if (source == null) {
+      botToast(l10n.source_not_added);
+      return;
+    }
+    // This page stays under the next one, whose bars the selection would take.
+    ref.read(isLongPressedStateProvider.notifier).update(false);
+    ref.read(chaptersListStateProvider.notifier).clear();
+    ref.read(mangaHomeGenreProvider.notifier).request(genre);
+    context.push('/mangaHome', extra: (source, false));
   }
 
   Widget _coverCard() {
@@ -803,6 +695,65 @@ class _MangaInfoHeaderState extends ConsumerState<MangaInfoHeader> {
   }
 }
 
+/// A genre chip that exposes the same search menu in every detail layout.
+class DetailGenreChip extends StatelessWidget {
+  const DetailGenreChip({
+    super.key,
+    required this.label,
+    required this.libraryLabel,
+    required this.sourceLabel,
+    required this.onSelected,
+  });
+
+  final String label;
+  final String libraryLabel;
+  final String sourceLabel;
+  final ValueChanged<int> onSelected;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.only(left: 2, right: 2, bottom: 5),
+      child: SizedBox(
+        height: 30,
+        child: PopupMenuButton<int>(
+          popUpAnimationStyle: popupAnimationStyle,
+          itemBuilder: (context) => [
+            // These are the only two menu rows in the app that set their own
+            // height, and 40 is under the minimum target on Material and Apple.
+            PopupMenuItem<int>(height: 48, value: 0, child: Text(libraryLabel)),
+            PopupMenuItem<int>(height: 48, value: 1, child: Text(sourceLabel)),
+          ],
+          onSelected: onSelected,
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: Colors.grey.withValues(alpha: 0.2),
+              borderRadius: BorderRadius.circular(5),
+            ),
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 24),
+              child: Align(
+                widthFactor: 1,
+                child: Text(
+                  label,
+                  style: TextStyle(
+                    // 11 is the chip step. 11.5 is not on the scale and
+                    // renders inconsistently across platforms.
+                    fontSize: 11,
+                    // The theme already answers this; picking black or white
+                    // by hand ignores the palette.
+                    color: context.textColor,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
 /// One action on the detail page.
 class _DetailAction {
   const _DetailAction({
@@ -836,19 +787,6 @@ class _DetailActions extends ConsumerWidget {
   Widget build(BuildContext context, WidgetRef ref) {
     final l10n = l10nLocalizations(context)!;
 
-    final recommendations = _DetailAction(
-      icon: Icons.auto_awesome_outlined,
-      label: l10n.recommendations,
-      onPressed: () => context.push(
-        "/recommendations",
-        extra: (
-          manga.name,
-          manga.itemType,
-          ref.read(algorithmWeightsStateProvider),
-        ),
-      ),
-    );
-
     // Everything this title is related to, including the one thing that
     // cannot be reached any other way from in here: its adaptation in the
     // other medium.
@@ -860,14 +798,10 @@ class _DetailActions extends ConsumerWidget {
     );
 
     if (manga.itemType != ItemType.anime) {
+      final media = MediaLookupContext.fromManga(manga);
+      final recommendations = _recommendationsAction(context, ref, media);
       return _strip(context, [recommendations, related]);
     }
-
-    final watchOrder = _DetailAction(
-      icon: Icons.format_list_numbered_outlined,
-      label: l10n.watch_order,
-      onPressed: () => context.push("/watchOrder", extra: (manga.name, null)),
-    );
 
     // Sequels needs a MyAnimeList or AniList track to look anything up, so it
     // only appears once there is one.
@@ -875,26 +809,53 @@ class _DetailActions extends ConsumerWidget {
       stream: trackRepository.watchByMangaId(manga.id!),
       builder: (context, snapshot) {
         final tracks = snapshot.data ?? const <Track>[];
-        final syncId = tracks.firstOrNull?.syncId;
-        final supported =
-            syncId == TrackerProviders.myAnimeList.syncId ||
-            syncId == TrackerProviders.anilist.syncId;
+        Track? sequelTrack;
+        for (final track in tracks) {
+          final mediaId = track.mediaId;
+          if (mediaId != null &&
+              mediaId > 0 &&
+              (track.syncId == TrackerProviders.myAnimeList.syncId ||
+                  track.syncId == TrackerProviders.anilist.syncId)) {
+            sequelTrack ??= track;
+          }
+        }
+        final media = MediaLookupContext.fromManga(manga, tracks: tracks);
+        final recommendations = _recommendationsAction(context, ref, media);
+        final watchOrder = _DetailAction(
+          icon: Icons.format_list_numbered_outlined,
+          label: l10n.watch_order,
+          onPressed: () =>
+              context.push("/watchOrder", extra: (media, null as Track?)),
+        );
 
         return _strip(context, [
           recommendations,
           related,
           watchOrder,
-          if (tracks.isNotEmpty && supported)
+          if (sequelTrack != null)
             _DetailAction(
               icon: Icons.playlist_play_outlined,
               label: l10n.sequels,
-              onPressed: () => context.push(
-                "/watchOrder",
-                extra: (manga.name, tracks.firstOrNull),
-              ),
+              onPressed: () =>
+                  context.push("/watchOrder", extra: (media, sequelTrack)),
             ),
         ]);
       },
+    );
+  }
+
+  _DetailAction _recommendationsAction(
+    BuildContext context,
+    WidgetRef ref,
+    MediaLookupContext media,
+  ) {
+    return _DetailAction(
+      icon: Icons.auto_awesome_outlined,
+      label: context.l10n.recommendations,
+      onPressed: () => context.push(
+        "/recommendations",
+        extra: (media, ref.read(algorithmWeightsStateProvider)),
+      ),
     );
   }
 
@@ -942,7 +903,7 @@ class _DetailActions extends ConsumerWidget {
     return InkWell(
       onTap: action.onPressed,
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 10),
+        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 10),
         child: Column(
           mainAxisSize: MainAxisSize.min,
           mainAxisAlignment: MainAxisAlignment.center,

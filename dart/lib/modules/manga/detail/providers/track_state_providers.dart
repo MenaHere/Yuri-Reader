@@ -4,16 +4,42 @@ import 'package:yuri_reader/models/settings.dart';
 import 'package:yuri_reader/models/track.dart';
 import 'package:yuri_reader/models/track_search.dart';
 import 'package:yuri_reader/modules/more/settings/track/providers/track_providers.dart';
-import 'package:yuri_reader/modules/tracker_library/tracker_library_screen.dart';
 import 'package:yuri_reader/services/trackers/anilist.dart';
 import 'package:yuri_reader/services/trackers/base_tracker.dart';
 import 'package:yuri_reader/services/trackers/kitsu.dart';
+import 'package:yuri_reader/services/trackers/local_tracker.dart';
 import 'package:yuri_reader/services/trackers/malsync.dart';
 import 'package:yuri_reader/services/trackers/myanimelist.dart';
 import 'package:yuri_reader/services/trackers/simkl.dart';
 import 'package:yuri_reader/services/trackers/trakt_tv.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'track_state_providers.g.dart';
+
+/// Sends what was read or watched to the trackers, on a Ref that lives as
+/// long as the app. A tracker answers over the network, by when the reader or
+/// player that asked may have closed: its Ref, which the answer used to be
+/// written through, was gone by then, and the crash came with it (#1079).
+final trackerSyncProvider = Provider<TrackerSync>(
+  (ref) => TrackerSync(ref),
+  name: 'TrackerSync',
+);
+
+class TrackerSync {
+  TrackerSync(this.ref);
+
+  final Ref ref;
+
+  Future<void> update(Track track, ItemType itemType) => ref
+      .read(
+        trackStateProvider(
+          track: track,
+          itemType: itemType,
+          widgetRef: ref,
+        ).notifier,
+      )
+      .updateManga();
+}
 
 @riverpod
 class TrackState extends _$TrackState {
@@ -158,6 +184,13 @@ class TrackState extends _$TrackState {
       findManga = await tracker.update(newTrack, _isManga);
     }
     writeBack(findManga!);
+  }
+
+  /// Starts tracking [manga] on the local tracker: there is nothing to
+  /// search for, the entry is the series itself.
+  Future<void> trackLocally(Manga manga) async {
+    final track = newLocalTrack(manga, await manga.chapters.count());
+    writeBack(await getNotifier(track.syncId!).update(track, _isManga));
   }
 
   List<TrackStatus> getStatusList() {

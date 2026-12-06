@@ -1,20 +1,24 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math';
 
-import 'package:flutter/scheduler.dart';
+import 'package:yuri_reader/modules/more/settings/keyboard_shortcuts/key_bindings.dart';
 import 'package:yuri_reader/repositories/settings_repository.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:yuri_reader/modules/widgets/error_state.dart';
 import 'package:yuri_reader/services/downloaded_chapter.dart';
 import 'package:yuri_reader/modules/manga/archive_reader/providers/archive_reader_providers.dart';
+import 'package:yuri_reader/modules/manga/reader/utils/download_ahead.dart';
+import 'package:yuri_reader/services/download_manager/delete_after_reading.dart';
 import 'package:yuri_reader/modules/library/providers/file_scanner.dart';
 import 'package:yuri_reader/utils/platform_utils.dart';
 import 'package:yuri_reader/modules/manga/reader/subsampling_scale_image_view/subsampling_scale_image_view.dart'
     as ssiv;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:go_router/go_router.dart';
 import 'package:yuri_reader/main.dart';
 import 'package:yuri_reader/models/chapter.dart';
@@ -30,6 +34,7 @@ import 'package:yuri_reader/modules/manga/reader/widgets/reader_overlays.dart';
 import 'package:yuri_reader/modules/manga/reader/widgets/reader_page_content.dart';
 import 'package:yuri_reader/modules/manga/reader/widgets/reader_settings_modal.dart';
 import 'package:yuri_reader/modules/manga/reader/widgets/auto_scroll_button.dart';
+import 'package:yuri_reader/modules/manga/reader/widgets/missing_chapters_warning.dart';
 import 'package:yuri_reader/modules/manga/reader/widgets/page_indicator.dart';
 import 'package:yuri_reader/modules/more/settings/reader/providers/reader_state_provider.dart';
 import 'package:yuri_reader/providers/l10n_providers.dart';
@@ -38,9 +43,11 @@ import 'package:yuri_reader/utils/riverpod.dart';
 import 'package:yuri_reader/modules/manga/reader/providers/push_router.dart';
 import 'package:yuri_reader/repositories/chapter_repository.dart';
 import 'package:yuri_reader/services/chapter_cache.dart';
+import 'package:yuri_reader/services/reader/tall_image_slices.dart';
 import 'package:yuri_reader/services/get_chapter_pages.dart';
 import 'package:yuri_reader/modules/manga/reader/u_chap_data_preload.dart';
 import 'package:yuri_reader/modules/manga/reader/utils/double_page_zoom_pan.dart';
+import 'package:yuri_reader/modules/manga/reader/utils/reader_motion.dart';
 import 'package:yuri_reader/modules/manga/reader/utils/reader_page_index_math.dart';
 import 'package:yuri_reader/modules/widgets/custom_extended_image_provider.dart';
 import 'package:yuri_reader/modules/manga/reader/providers/reader_controller_provider.dart';
@@ -50,6 +57,7 @@ import 'package:yuri_reader/utils/system_ui.dart';
 import 'package:super_sliver_list/super_sliver_list.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 import 'package:window_manager/window_manager.dart';
+import 'package:yuri_reader/modules/manga/reader/mixins/reader_auto_scroll.dart';
 
 typedef DoubleClickAnimationListener = void Function();
 
@@ -163,7 +171,17 @@ class _MangaChapterPageGalleryState
         TickerProviderStateMixin,
         WidgetsBindingObserver,
         ReaderMemoryManagement,
-        PageNavigationMixin {
+        PageNavigationMixin,
+        ReaderAutoScroll {
+  @override
+  ValueNotifier<bool> get autoScrollEnabled => _autoScroll;
+  @override
+  ValueNotifier<double> get autoScrollSpeed => _pageOffset;
+  @override
+  ScrollController get autoScrollController => _continuousScrollController;
+  @override
+  bool get canAutoScroll => _isContinuousMode();
+
   late ReaderController _readerController = ref.read(
     readerControllerProvider(chapter: chapter).notifier,
   );
@@ -193,8 +211,8 @@ class _MangaChapterPageGalleryState
     _hasCurrentPageImageError.dispose();
     _currentPageViewIndex.dispose();
     _panAnimator.dispose();
-    _autoScrollTicker?.dispose();
-    _autoScroll.removeListener(_onAutoScrollChanged);
+    disposeAutoScroll();
+    _autoScroll.removeListener(onAutoScrollChanged);
     _autoScroll.value = false;
     _autoScroll.dispose();
     _autoScrollPage.dispose();
@@ -217,16 +235,14 @@ class _MangaChapterPageGalleryState
     if (discordReaderSession != null) {
       unawaited(discordRpc?.endReaderSession(discordReaderSession));
     }
-    final actualIdx = _pageViewToActualIndexSync(_currentIndex!);
-    final index = pages[actualIdx].index;
-    if (index != null) {
-      _readerController.setPageIndex(index, true, _chapterUrlModel.pageUrls);
-    }
+    _saveCurrentPage(_pageViewToActualIndexSync(_currentIndex ?? 0));
+    // After the save above, which may be what marks this chapter read.
+    unawaited(PendingDownloadDeletions.flush());
     for (final controller in _pageControllers.values) {
       controller.dispose();
     }
     _pageControllers.clear();
-    disposePreloadManager();
+    disposePreloadManager(ownChapter: chapter);
     _readerController.keepAliveLink?.close();
     WakelockPlus.disable();
     super.dispose();
@@ -241,16 +257,23 @@ class _MangaChapterPageGalleryState
       if (keepOn) {
         WakelockPlus.disable();
       }
-      final actualIdx = _pageViewToActualIndex(_currentIndex!);
-      final index = pages[actualIdx].index;
-      if (index != null) {
-        _readerController.setPageIndex(index, true, _chapterUrlModel.pageUrls);
-      }
+      _saveCurrentPage(_pageViewToActualIndex(_currentIndex ?? 0));
     } else if (state == AppLifecycleState.resumed) {
       _readingStopwatch.start();
       if (keepOn) {
         WakelockPlus.enable();
       }
+    }
+  }
+
+  /// Persists the page at [actualIndex] as this chapter's reading position.
+  /// Bounds-checked: it runs from dispose, where a throw would skip the rest
+  /// of the cleanup (wakelock, super.dispose).
+  void _saveCurrentPage(int actualIndex) {
+    if (actualIndex < 0 || actualIndex >= pages.length) return;
+    final index = pages[actualIndex].index;
+    if (index != null) {
+      _readerController.setPageIndex(index, true, _chapterUrlModel.pageUrls);
     }
   }
 
@@ -314,8 +337,15 @@ class _MangaChapterPageGalleryState
     () => _cachedReaderMode,
   );
 
+  /// The saved position within the chapter. It can point past the end when
+  /// the source now serves fewer pages than when the chapter was last read.
+  late final int _savedPageIndex = min(
+    _readerController.getPageIndex(),
+    max(0, widget.chapterUrlModel.uChapDataPreload.length - 1),
+  );
+
   late int? _currentIndex = () {
-    final saved = _readerController.getPageIndex();
+    final saved = _savedPageIndex;
     if (_isDoublePageActiveSync) {
       return _actualToPageViewIndexSync(saved);
     }
@@ -325,7 +355,7 @@ class _MangaChapterPageGalleryState
     _currentIndex,
   );
   late final ValueNotifier<int> _currentPageDisplayIndex = ValueNotifier(
-    _readerController.getPageIndex(),
+    _savedPageIndex,
   );
 
   late final ListController _listController = ListController();
@@ -352,7 +382,7 @@ class _MangaChapterPageGalleryState
     super.initState();
     _readingStopwatch.start();
 
-    final saved = _readerController.getPageIndex();
+    final saved = _savedPageIndex;
     if (saved > 0 && _cachedReaderMode.isContinuous) {
       _initialContinuousJumpPending = true;
       _initialContinuousTargetIndex = _currentIndex;
@@ -369,11 +399,15 @@ class _MangaChapterPageGalleryState
     _discordReaderSession = discordRpc?.beginReaderSession();
     discordRpc?.showChapterDetails(ref, chapter);
     WidgetsBinding.instance.addObserver(this);
-    _autoScroll.addListener(_onAutoScrollChanged);
+    _autoScroll.addListener(onAutoScrollChanged);
     if (_autoScroll.value && _isContinuousMode()) {
-      _startAutoScroll();
+      startAutoScroll();
     }
     _initWakelock();
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      downloadAhead(ref, chapter);
+    });
   }
 
   void _initWakelock() {
@@ -404,6 +438,10 @@ class _MangaChapterPageGalleryState
   bool _showNavigationOverlay = false;
   bool _isCurrentPageZoomed = false;
   final Map<int, PhotoViewController> _doublePageControllers = {};
+  /// The scale a double spread had before the wheel zoomed it, so zooming
+  /// back out stops there.
+  final Map<int, double> _doublePageBaseScale = {};
+  int _lastWheelTurn = 0;
   late final _panAnimator = DoublePagePanAnimator(this);
   static const _zoomNav = DoublePageZoomNavigation();
 
@@ -512,12 +550,16 @@ class _MangaChapterPageGalleryState
   Color _backgroundColor(BuildContext context) =>
       Theme.of(context).scaffoldBackgroundColor.withValues(alpha: 0.9);
 
+  /// Toggles fullscreen. [value] is whether it is on now; F11 passes none,
+  /// so off desktop the reader's own setting stands in for it.
   void _setFullScreen({bool? value}) async {
     if (isDesktop) {
       value = await windowManager.isFullScreen();
       setFullScreen(value: !value);
     }
-    ref.read(fullScreenReaderStateProvider.notifier).set(!value!);
+    if (!mounted) return;
+    final bool isOn = value ?? ref.read(fullScreenReaderStateProvider);
+    ref.read(fullScreenReaderStateProvider.notifier).set(!isOn);
   }
 
   /// Goes to either next or previous chapter
@@ -528,17 +570,24 @@ class _MangaChapterPageGalleryState
   ///
   /// If the reader is already at the first or last chapter (depending on
   /// the direction), the method returns without navigating.
-  void _goToChapter(bool next) {
+  Future<void> _goToChapter(bool next) async {
     if (next && !_readerController.hasNextChapter) return;
     if (!next && !_readerController.hasPreviousChapter) return;
+    final chapter = next
+        ? _readerController.getNextChapter()
+        : _readerController.getPrevChapter();
+    if (next &&
+        !await confirmSkippingMissingChapters(
+          context,
+          _readerController,
+          chapter,
+        )) {
+      return;
+    }
+    if (!mounted) return;
     _isNavigatingToChapter = true;
     try {
-      pushReplacementMangaReaderView(
-        context: context,
-        chapter: next
-            ? _readerController.getNextChapter()
-            : _readerController.getPrevChapter(),
-      );
+      pushReplacementMangaReaderView(context: context, chapter: chapter);
     } catch (_) {
       // If the replacement fails, dispose() never runs to reset this flag, so reset it here instead.
       _isNavigatingToChapter = false;
@@ -618,6 +667,7 @@ class _MangaChapterPageGalleryState
     });
 
     return ReaderKeyboardHandler(
+      bindings: ref.watch(keyBindingsStateProvider),
       onPreviousPage: () {
         if (_isCurrentPageZoomed &&
             _doublePageControllers[_currentIndex] != null) {
@@ -638,6 +688,11 @@ class _MangaChapterPageGalleryState
       onFullScreen: () => _setFullScreen(),
       onNextChapter: () => _goToChapter(true),
       onPreviousChapter: () => _goToChapter(false),
+      onToggleUI: _isViewFunction,
+      onZoomIn: () => _zoomBy(1.2),
+      onZoomOut: () => _zoomBy(1 / 1.2),
+      onZoomReset: _resetZoom,
+      onPointerSignal: _onPointerSignal,
     ).wrapWithKeyboardListener(
       isReverseHorizontal: _isReverseHorizontal,
       focusNode: _keyboardFocusNode,
@@ -645,10 +700,10 @@ class _MangaChapterPageGalleryState
         onNotification: (notification) {
           if (notification is ScrollStartNotification) {
             if (notification.dragDetails != null) {
-              _isUserDragging = true;
+              isUserDragging = true;
             }
           } else if (notification is ScrollEndNotification) {
-            _isUserDragging = false;
+            isUserDragging = false;
           }
           if (notification is ScrollUpdateNotification) {
             final delta = notification.scrollDelta ?? 0.0;
@@ -688,6 +743,7 @@ class _MangaChapterPageGalleryState
                   ),
                   onFailedToLoadImage: _onFailedToLoadImage,
                   onWidePage: _splitWidePage,
+                  onTallPage: _splitTallPage,
                   onPageImageLoaded: _onContinuousPageImageLoaded,
                   onWideSinglePageLoaded: (index) {
                     Future.delayed(const Duration(milliseconds: 300), () {
@@ -716,10 +772,16 @@ class _MangaChapterPageGalleryState
                       }
                     }
                   },
-                  onDoublePageControllerCreated: (index, controller) {
-                    if (controller != null) {
+                  onDoublePageControllerChanged: (index, controller, attached) {
+                    if (attached) {
                       _doublePageControllers[index] = controller;
-                    } else {
+                    } else if (identical(
+                      _doublePageControllers[index],
+                      controller,
+                    )) {
+                      // A spread rebuilt under a new key registers its
+                      // controller before the old one is disposed; only
+                      // drop the entry if it is still the disposed one's.
                       _doublePageControllers.remove(index);
                     }
                   },
@@ -819,28 +881,20 @@ class _MangaChapterPageGalleryState
                         .setCurrentIndex(value);
                   },
                   onSliderChangeEnd: (value) {
-                    try {
-                      final page = pages.firstWhere(
-                        (element) =>
-                            element.chapter == chapter &&
-                            element.index == value,
-                      );
-                      int jumpIndex = page.pageIndex!;
-                      // In double page mode, convert array index to page view index
-                      if (_isDoublePageActive) {
-                        jumpIndex = _actualToPageViewIndex(jumpIndex);
-                      }
-                      _currentIndex = jumpIndex;
-                      _currentPageViewIndex.value = jumpIndex;
-                      navigationService.jumpToPage(
-                        index: jumpIndex,
-                        readerMode: ref.read(_currentReaderMode)!,
-                      );
-                    } catch (error) {
-                      debugPrint(
-                        '[Reader] could not jump to the selected page: $error',
-                      );
+                    // Looked up rather than read from the page's pageIndex,
+                    // which goes stale once a wide page before it is split.
+                    int jumpIndex = _actualIndexOfChapterPage(value);
+                    if (jumpIndex == -1) return;
+                    // In double page mode, convert array index to page view index
+                    if (_isDoublePageActive) {
+                      jumpIndex = _actualToPageViewIndex(jumpIndex);
                     }
+                    _currentIndex = jumpIndex;
+                    _currentPageViewIndex.value = jumpIndex;
+                    navigationService.jumpToPage(
+                      index: jumpIndex,
+                      readerMode: ref.read(_currentReaderMode)!,
+                    );
                   },
                   onReaderModeChanged: (mode, ref) {
                     ref.read(_currentReaderMode.notifier).state = mode;
@@ -948,6 +1002,88 @@ class _MangaChapterPageGalleryState
     );
   }
 
+  /// The mouse wheel: with Ctrl (or ⌘) held it zooms, up to zoom in as in
+  /// a browser; over a zoomed page it moves the page; otherwise it turns the
+  /// page.
+  void _onPointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent) return;
+    final keys = HardwareKeyboard.instance;
+    if (keys.isControlPressed || keys.isMetaPressed) {
+      final dy = event.scrollDelta.dy;
+      if (dy != 0) _zoomBy(dy < 0 ? 1.2 : 1 / 1.2);
+      return;
+    }
+    if (_isCurrentPageZoomed) {
+      _scrollZoomedPage(event.scrollDelta);
+      return;
+    }
+    final delta = event.scrollDelta.dy.abs() >= event.scrollDelta.dx.abs()
+        ? event.scrollDelta.dy
+        : event.scrollDelta.dx;
+    if (delta == 0) return;
+    final now = DateTime.now().microsecondsSinceEpoch;
+    if (now - _lastWheelTurn < 200000) return;
+    _lastWheelTurn = now;
+    _handlePageNavigation(forward: delta > 0);
+  }
+
+  /// Zooms the page on show by [factor] about its centre: the single page
+  /// through its image view, a double spread through its photo view.
+  void _zoomBy(double factor) {
+    final index = _currentIndex ?? 0;
+    final spread = _doublePageControllers[index];
+    if (_isDoublePageActive && spread != null) {
+      final current = spread.scale ?? 1.0;
+      final base = _doublePageBaseScale[index] ??= current;
+      final next = (current * factor).clamp(base, base * 8);
+      if (next <= base * 1.01) {
+        _doublePageBaseScale.remove(index);
+        spread.reset();
+      } else {
+        spread.scale = next;
+      }
+      return;
+    }
+    final page = _pageControllers[_pageViewToActualIndex(index)];
+    if (page == null || !page.isReady) return;
+    final next = (page.scale * factor).clamp(page.minScale, page.minScale * 8);
+    page.animateScaleAndCenter(
+      next,
+      page.center ?? Offset(page.sWidth / 2, page.sHeight / 2),
+    );
+  }
+
+  /// Returns the page on show to its unzoomed scale.
+  void _resetZoom() {
+    final index = _currentIndex ?? 0;
+    final spread = _doublePageControllers[index];
+    if (_isDoublePageActive && spread != null) {
+      _doublePageBaseScale.remove(index);
+      spread.reset();
+      return;
+    }
+    final page = _pageControllers[_pageViewToActualIndex(index)];
+    if (page == null || !page.isReady) return;
+    page.animateScaleAndCenter(
+      page.minScale,
+      page.center ?? Offset(page.sWidth / 2, page.sHeight / 2),
+    );
+  }
+
+  /// Moves the zoomed page on show by a wheel's [delta]: the single page
+  /// through its image view, a double spread through its photo view.
+  void _scrollZoomedPage(Offset delta) {
+    final curIdx = _currentIndex;
+    if (curIdx == null) return;
+    final spread = _doublePageControllers[curIdx];
+    if (spread != null) {
+      spread.position = spread.position - delta;
+      return;
+    }
+    final page = _pageControllers[_pageViewToActualIndex(curIdx)];
+    if (page != null && page.isReady) page.panBy(delta);
+  }
+
   void _splitWidePage(int index, double width, double height) {
     if (index < 0 || index >= pages.length) return;
     final page = pages[index];
@@ -1005,6 +1141,53 @@ class _MangaChapterPageGalleryState
     setState(() {
       preloadManager.splitPage(index, page1, page2);
     });
+
+    // The page before the one read may be built, and so split, ahead of time:
+    // move on so the page being read stays in view.
+    final current = _currentIndex;
+    if (current != null &&
+        !_isDoublePageActive &&
+        !_cachedReaderMode.isContinuous &&
+        index < current) {
+      final target = current + 1;
+      _currentIndex = target;
+      _currentPageViewIndex.value = target;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (!mounted || _currentIndex != target) return;
+        if (_extendedController.hasClients) {
+          _extendedController.jumpToPage(target);
+        }
+      });
+    }
+  }
+
+  /// Replaces a very tall page, read top to bottom, with slices of it: see
+  /// [tallImageSlices].
+  void _splitTallPage(int index, double width, double height) {
+    if (index < 0 || index >= pages.length) return;
+    final page = pages[index];
+    if (page.srcRect != null || page.isTransitionPage) return;
+    final slices = tallImageSlices(width, height);
+    if (slices.isEmpty) return;
+    final parts = [
+      for (final slice in slices)
+        UChapDataPreload(
+            page.chapter,
+            page.directory,
+            page.pageUrl,
+            page.isLocale,
+            page.archiveImage,
+            page.index,
+            page.chapterUrlModel,
+            page.pageIndex,
+            srcRect: slice,
+            localImagePath: page.localImagePath,
+          )
+          ..resolvedFilePath = page.resolvedFilePath
+          ..loadedWidth = slice.width
+          ..loadedHeight = slice.height,
+    ];
+    setState(() => preloadManager.replacePage(index, parts));
   }
 
   void _handlePageNavigation({required bool forward}) {
@@ -1018,19 +1201,27 @@ class _MangaChapterPageGalleryState
       final isHorizontal = readerMode.isHorizontalContinuous;
       final viewportSize = MediaQuery.sizeOf(context);
       final dimension = isHorizontal ? viewportSize.width : viewportSize.height;
-      final offset = dimension * 0.60 * (forward ? 1 : -1);
-      final duration = animatePageTransitions
-          ? const Duration(milliseconds: 160)
-          : const Duration(milliseconds: 10);
+      // Three quarters of the screen, so the last lines read stay in sight,
+      // scrolled as a list scrolls: 300 ms from rest plus 300 ms a screen,
+      // landing softly.
+      final offset = dimension * 0.75 * (forward ? 1 : -1);
       if (_continuousScrollController.hasClients) {
-        final target = (_continuousScrollController.offset + offset).clamp(
+        final from = _continuousScrollController.offset;
+        final target = (from + offset).clamp(
           _continuousScrollController.position.minScrollExtent,
           _continuousScrollController.position.maxScrollExtent,
         );
+        if (!animatePageTransitions) {
+          _continuousScrollController.jumpTo(target);
+          return;
+        }
         _continuousScrollController.animateTo(
           target,
-          duration: duration,
-          curve: Curves.easeInOut,
+          duration: ReaderMotion.scroll(
+            distance: target - from,
+            extent: dimension,
+          ),
+          curve: ReaderMotion.quinticOut,
         );
       }
       return;
@@ -1064,6 +1255,15 @@ class _MangaChapterPageGalleryState
             return;
           }
         }
+      }
+      // At the end of a row, the row below (or above) before the page turns,
+      // so the part of a tall page under the screen is not skipped.
+      if (forward ? controller.canPanDown() : controller.canPanUp()) {
+        controller.panToRow(
+          down: forward,
+          rightToLeft: _isReverseHorizontal,
+        );
+        return;
       }
     }
 
@@ -1104,7 +1304,7 @@ class _MangaChapterPageGalleryState
       // estimated extents and images replace their loading placeholders.
       // Until the user drags, keep the persisted index as the anchor instead
       // of turning that transient range into reading progress.
-      if (!_isUserDragging) {
+      if (!isUserDragging) {
         final targetIndex = _initialContinuousTargetIndex;
         if (targetIndex != null && _currentIndex != targetIndex) {
           _currentIndex = targetIndex;
@@ -1131,8 +1331,13 @@ class _MangaChapterPageGalleryState
       _updateChapterIfNeeded(actualIndex);
 
       // ── Next-chapter preloading: trigger when near the end ──
+      // On a new page only: this runs on every frame of a scroll, and even a
+      // preload already done works out the next chapter from the whole
+      // chapter list, which made webtoon scrolling stutter near the end.
       final distToEnd = pagesLength - 1 - last;
-      if (distToEnd <= pagePreloadAmount && !_isLastPageTransition) {
+      if (pageChanged &&
+          distToEnd <= pagePreloadAmount &&
+          !_isLastPageTransition) {
         _triggerNextChapterPreload();
       }
 
@@ -1254,7 +1459,7 @@ class _MangaChapterPageGalleryState
 
   void _initCurrentIndex() async {
     final readerMode = _cachedReaderMode;
-    _currentPageDisplayIndex.value = _readerController.getPageIndex();
+    _currentPageDisplayIndex.value = _savedPageIndex;
 
     // Initialize the preload manager with bounded memory (from ReaderMemoryManagement mixin)
     initializePreloadManager(_chapterUrlModel, onPagesUpdated: () {});
@@ -1269,10 +1474,11 @@ class _MangaChapterPageGalleryState
     _readerController.setHistoryUpdate();
     // Use post-frame callback instead of Future.delayed(1ms) timing hack
     await Future(() {});
-    final fullScreenReader = ref.watch(fullScreenReaderStateProvider);
+    if (!mounted) return;
+    final fullScreenReader = ref.read(fullScreenReaderStateProvider);
     if (fullScreenReader) {
       if (isDesktop) {
-        setFullScreen(value: true);
+        if (mayEnterFullScreenOnItsOwn) setFullScreen(value: true);
       } else {
         SystemChrome.setEnabledSystemUIMode(SystemUiMode.immersive);
       }
@@ -1332,14 +1538,15 @@ class _MangaChapterPageGalleryState
             getArchiveDataFromFileProvider(archivePath).future,
           );
           final images = local.images ?? [];
-          int imgIdx = 0;
           for (final page in pages) {
+            // A page's index is its image's position in the archive. Not a
+            // running count: both halves of a split wide page share one.
+            final imgIdx = page.index;
             if (page.chapter?.id == currentChapter.id &&
-                !page.isTransitionPage) {
-              if (imgIdx < images.length) {
-                page.archiveImage = images[imgIdx].image;
-              }
-              imgIdx++;
+                !page.isTransitionPage &&
+                imgIdx != null &&
+                imgIdx < images.length) {
+              page.archiveImage = images[imgIdx].image;
             }
           }
           preloadManager.markChapterAsLoaded(currentChapter);
@@ -1355,8 +1562,11 @@ class _MangaChapterPageGalleryState
     }
   }
 
-  /// Warms Flutter's [ImageCache] and pre-resolves each page’s
-  /// local/archive file path in reading order before the widget tree renders.
+  /// Brings the next pages' files to the disk cache, in reading order, and
+  /// notes each page's file path before the widget tree renders.
+  ///
+  /// Nothing is decoded here: a page decodes once its widget is built, which
+  /// the paged view does for the page on either side of the one read.
   ///
   /// Instead of letting [ScrollablePositionedList] trigger many
   /// simultaneous network requests in arbitrary server-response order,
@@ -1373,6 +1583,7 @@ class _MangaChapterPageGalleryState
   /// The work is fully asynchronous and does not block UI interaction.
   Future<void> _prefetchPagesInOrder() async {
     final sessionId = ++_prefetchSessionId;
+    if (pages.isEmpty) return;
     final actualIdx = _pageViewToActualIndexSync(_currentIndex ?? 0);
     final startIdx = actualIdx.clamp(0, pages.length - 1);
 
@@ -1391,6 +1602,9 @@ class _MangaChapterPageGalleryState
       while (queue.isNotEmpty) {
         if (sessionId != _prefetchSessionId || !mounted) return;
         final i = queue.removeAt(0);
+        // The page list can shrink or shift while the workers run (a split
+        // wide page, an appended chapter), so the queued slot may be gone.
+        if (i >= pages.length) continue;
         final page = pages[i];
         if (page.isTransitionPage) continue;
         try {
@@ -1566,78 +1780,9 @@ class _MangaChapterPageGalleryState
     _readerController.autoScrollValues().$2,
   );
 
-  Ticker? _autoScrollTicker;
-  Duration _lastAutoScrollTick = Duration.zero;
-  bool _isUserDragging = false;
-
-  void _onAutoScrollChanged() {
-    if (_autoScroll.value && _isContinuousMode()) {
-      _startAutoScroll();
-    } else {
-      _stopAutoScroll();
-    }
-  }
-
-  void _startAutoScroll() {
-    _autoScrollTicker ??= createTicker(_onAutoScrollTick);
-    _lastAutoScrollTick = Duration.zero;
-    if (!_autoScrollTicker!.isActive) {
-      _autoScrollTicker!.start();
-    }
-  }
-
-  void _stopAutoScroll() {
-    if (_autoScrollTicker != null && _autoScrollTicker!.isActive) {
-      _autoScrollTicker!.stop();
-    }
-    _lastAutoScrollTick = Duration.zero;
-  }
-
-  void _onAutoScrollTick(Duration elapsed) {
-    if (!mounted || !_autoScroll.value || !_isContinuousMode()) {
-      _stopAutoScroll();
-      return;
-    }
-    if (_isUserDragging) {
-      _lastAutoScrollTick = elapsed;
-      return;
-    }
-    if (_lastAutoScrollTick == Duration.zero) {
-      _lastAutoScrollTick = elapsed;
-      return;
-    }
-    final double dt =
-        (elapsed - _lastAutoScrollTick).inMicroseconds / 1000000.0;
-    _lastAutoScrollTick = elapsed;
-
-    if (dt <= 0 || dt > 0.1) return;
-
-    if (_continuousScrollController.hasClients) {
-      final position = _continuousScrollController.position;
-      final double pixelsPerSecond = _pageOffset.value * 10.0;
-      final double delta = pixelsPerSecond * dt;
-      final double currentOffset = position.pixels;
-      final double maxScroll = position.maxScrollExtent;
-      final double minScroll = position.minScrollExtent;
-
-      if (currentOffset >= maxScroll && delta > 0) {
-        _autoScroll.value = false;
-        _stopAutoScroll();
-        return;
-      }
-
-      final double newOffset = (currentOffset + delta).clamp(
-        minScroll,
-        maxScroll,
-      );
-      if (newOffset != currentOffset) {
-        _continuousScrollController.jumpTo(newOffset);
-      }
-    }
-  }
 
   void _autoPagescroll() {
-    _onAutoScrollChanged();
+    onAutoScrollChanged();
   }
 
   void _setReaderMode(
@@ -1743,9 +1888,21 @@ class _MangaChapterPageGalleryState
     pages: pages,
   );
 
-  String _currentIndexLabel(int index) => _indexMath.currentIndexLabel(
+  /// [index] is the page within the current chapter, as held by
+  /// [_currentPageDisplayIndex] and the bottom bar slider.
+  String _currentIndexLabel(int index) => _indexMath.chapterPageLabel(
     index,
+    chapter.id,
     _readerController.getCachedPageLength(_chapterUrlModel.pageUrls),
+  );
+
+  /// Where page [pageInChapter] of the current chapter sits in [pages], or
+  /// -1 if it is not loaded.
+  int _actualIndexOfChapterPage(int pageInChapter) => pages.indexWhere(
+    (p) =>
+        !p.isTransitionPage &&
+        p.chapter?.id == chapter.id &&
+        p.index == pageInChapter,
   );
 
   /// Effective [PageMode] accounting for automatic double-page orientation detection.

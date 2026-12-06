@@ -4,7 +4,7 @@ import 'dart:io';
 
 import 'package:archive/archive.dart';
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:yuri_reader/eval/model/m_bridge.dart';
@@ -21,7 +21,7 @@ import 'package:yuri_reader/services/m_extension_server.dart';
 import 'package:yuri_reader/utils/extensions/build_context_extensions.dart';
 import 'package:yuri_reader/utils/platform_utils.dart';
 import 'package:path/path.dart' as path;
-import 'package:url_launcher/url_launcher.dart';
+import 'package:yuri_reader/services/external_browser.dart';
 
 import '../../../../providers/storage_provider.dart';
 
@@ -636,10 +636,7 @@ class _ExtensionServerScreenState extends ConsumerState<ExtensionServerScreen> {
 
   Future<void> _openMExtensionServerRelease() async {
     final l10n = l10nLocalizations(context)!;
-    if (!await launchUrl(
-      Uri.parse(mExtensionServerReleaseUrl),
-      mode: LaunchMode.externalApplication,
-    )) {
+    if (!await ExternalBrowser.open(mExtensionServerReleaseUrl)) {
       botToast(l10n.could_not_launch_apk_bridge_page);
     }
   }

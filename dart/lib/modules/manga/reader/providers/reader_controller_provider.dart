@@ -1,4 +1,4 @@
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter_riverpod/misc.dart';
 import 'package:yuri_reader/models/chapter.dart';
 import 'package:yuri_reader/modules/more/settings/reader/providers/reader_state_provider.dart';
@@ -12,6 +12,8 @@ import 'package:yuri_reader/repositories/settings_repository.dart';
 import 'package:yuri_reader/modules/more/settings/downloads/providers/downloads_state_provider.dart';
 import 'package:yuri_reader/modules/malsync/malsync_flash.dart';
 import 'package:yuri_reader/utils/extensions/chapter_extensions.dart';
+import 'package:yuri_reader/services/download_manager/delete_after_reading.dart';
+import 'package:yuri_reader/utils/extensions/manga_extensions.dart';
 import 'package:riverpod_annotation/riverpod_annotation.dart';
 part 'reader_controller_provider.g.dart';
 
@@ -216,7 +218,17 @@ class ReaderController extends _$ReaderController
         onSettingsMutated();
         if (isRead) {
           if (ref.read(deleteDownloadAfterReadingStateProvider)) {
-            chapter.deleteDownloadedFiles();
+            // Not now: the reader still shows this chapter, and may still
+            // show the earlier ones it keeps loaded.
+            final target = chapterToDeleteAfterReading(
+              getManga().getChapterListForReading(),
+              chapter,
+              slot: ref.read(deleteAfterReadingSlotStateProvider),
+              deleteBookmarked: ref.read(
+                deleteBookmarkedAfterReadingStateProvider,
+              ),
+            );
+            if (target != null) PendingDownloadDeletions.add(target);
           }
         }
       }

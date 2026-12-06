@@ -12,8 +12,8 @@ dependencies:
     sdk: flutter
   flutter_localizations:
     sdk: flutter
-  go_router: ^18.0.1
   material_ui: ^1.5.0
+  go_router: ^18.0.1
   flutter_riverpod: 3.1.0
   riverpod_annotation: 4.0.0
   html: 0.15.6
@@ -23,18 +23,20 @@ dependencies:
   extended_image: ^10.1.0
   flutter_avif_ios: ^3.1.0
   flutter_avif_platform_interface: ^3.1.0
+  package_info_plus: ^10.2.2
   photo_view: ^0.15.0
   grouped_list: ^6.0.0
   intl: ^0.20.2
   google_fonts: ^8.0.2
   url_launcher: ^6.3.1
-  package_info_plus: ^9.0.1
   permission_handler: ^12.0.1
+  # The published beta builds against WPE WebKit on Linux, which this
+  # distribution does not ship, so the Linux platform stays removed here.
   flutter_inappwebview:
     git:
-      url: https://github.com/kodjodevf/flutter_inappwebview.git
+      url: https://github.com/mangayomi-forked/flutter_inappwebview.git
       path: flutter_inappwebview
-      ref: master
+      ref: d4921f953ef75bdc21de6aed498a3badab696aa6
   draggable_menu: ^4.4.1
   isar_community: ^3.3.2
   isar_community_flutter_libs: ^3.3.2
@@ -46,20 +48,20 @@ dependencies:
   flutter_secure_storage: ^11.1.1
   path_provider: ^2.1.5
   bot_toast: ^4.1.3
-  flutter_web_auth_2: ^4.1.0
+  flutter_web_auth_2: ^5.1.0
   numberpicker: ^2.1.2
   encrypt: ^5.0.3
   media_kit:
     git:
-      url: https://github.com/Schnitzel5/media-kit.git
+      url: https://github.com/mangayomi-forked/media-kit.git
       path: media_kit
   media_kit_video:
     git:
-      url: https://github.com/Schnitzel5/media-kit.git
+      url: https://github.com/mangayomi-forked/media-kit.git
       path: media_kit_video
   media_kit_libs_video:
     git:
-      url: https://github.com/Schnitzel5/media-kit.git
+      url: https://github.com/mangayomi-forked/media-kit.git
       path: libs/universal/media_kit_libs_video
   crypto: ^3.0.7
   cupertino_icons: ^1.0.9
@@ -70,8 +72,8 @@ dependencies:
   js_packer: ^0.0.6
   flutter_qjs:
     git:
-      url: https://github.com/kodjodevf/flutter_qjs.git
-      ref: main
+      url: https://github.com/mangayomi-forked/flutter_qjs.git
+      ref: b64d2e3a8b2bf3b32ab4c3acef34a11636d5b87f
   http: ^1.6.0
   re_editor: ^0.10.0
   re_highlight: ^0.0.3
@@ -83,11 +85,7 @@ dependencies:
   pseudom: ^1.0.1
   path: ^1.9.0
   freezed_annotation: ^3.0.0
-  desktop_webview_window:
-    git:
-      url: https://github.com/kodjodevf/desktop_webview_window.git
-      path: packages/desktop_webview_window
-      ref: main
+  desktop_webview_window: ^0.3.2
   screen_brightness: ^2.1.1
   flutter_html: ^3.0.0
   convert: ^3.1.2
@@ -97,15 +95,12 @@ dependencies:
   win32_registry: ^3.0.3
   protobuf: ^5.0.0
   fixnum: ^1.1.1
-  device_info_plus: ^13.2.0
   marquee: ^2.2.3
   d4rt: ^0.2.4
-  hive: ^2.2.3
-  hive_flutter: ^1.1.0
   flutter_discord_rpc_fork:
     git:
-      url: https://github.com/kodjodevf/flutter-discord-rpc.git
-      ref: update_frb
+      url: https://github.com/mangayomi-forked/flutter-discord-rpc.git
+      ref: 6b9771302cfa2893bb02fc5da8f3a3fd6b8444dc
   table_calendar: ^3.2.0
   local_auth: ^3.0.1
   wakelock_plus: ^1.7.0
@@ -118,33 +113,29 @@ dependencies:
   native_toolchain_c: ^0.19.4
   cupertino_ui: ^1.0.2
   image: ^4.10.1
+  flutter_foreground_task: ^9.2.2
 
 dependency_overrides:
   protobuf: ^5.0.0
+  # The published Linux side aborts the process when no ALSA mixer exists: it
+  # throws from GTK plugin instance init, and the throw escapes because several
+  # bundled libraries each define the C++ exception runtime. The local copy in
+  # packages/volume_controller reports the failure instead. Revert to the hosted
+  # package once upstream stops throwing there.
+  volume_controller:
+    path: packages/volume_controller
   ffi: ^2.1.3
   html: 0.15.6
-  flutter_web_auth_2:
-    git:
-      url: https://github.com/ThexXTURBOXx/flutter_web_auth_2.git
-      ref: 3.x-without-v1
-      path: flutter_web_auth_2
-  package_info_plus:
-    git:
-      url: https://github.com/kodjodevf/plus_plugins.git
-      path: packages/package_info_plus/package_info_plus
-      ref: main
-  device_info_plus:
-    git:
-      url: https://github.com/kodjodevf/plus_plugins.git
-      path: packages/device_info_plus/device_info_plus
-      ref: main
 
+# The two code generators cannot resolve against this Flutter's test_api: the
+# lock the project shipped was made one SDK patch earlier. Every generated file
+# is committed, so the app builds and analyzes without them. Regenerating code
+# needs that older SDK, which is a separate task.
 dev_dependencies:
   flutter_test:
     sdk: flutter
   build_runner: ^2.4.11
-  # riverpod_generator: the generated files are checked in, and its analyzer
-  # constraint cannot be satisfied alongside the isar generator any more.
+  # riverpod_generator
   flutter_launcher_icons: ^0.14.3
   # isar_community_generator
   flutter_lints: ^6.0.0
@@ -158,6 +149,10 @@ flutter:
   config:
     enable-swift-package-manager: false
   uses-material-design: true
+  # On, because the build's own l10n target requires it and regenerates the
+  # committed output. That output still names the deprecated
+  # flutter_localizations delegates, so the app builds its delegate list itself
+  # (see main.dart) and the folder is excluded from analysis.
   generate: true
 
   assets:
@@ -178,21 +173,26 @@ flutter_launcher_icons:
   android: "launcher_icon"
   ios: true
   remove_alpha_ios: true
-  image_path: "assets/app_icons/icon.png"
+  image_path: "assets/app_icons/icon_fork.png"
   min_sdk_android: 21
   windows:
     generate: true
-    image_path: "assets/app_icons/icon.png"
+    image_path: "assets/app_icons/icon_fork.png"
+    # The largest Windows takes: the 48 px default blurred every size above it,
+    # and the installer needs one of at least 256.
+    icon_size: 256
   macos:
     generate: true
-    image_path: "assets/app_icons/icon.png"
+    image_path: "assets/app_icons/icon_fork.png"
 inno_bundle:
   id: 6CB26FFA-E72B-42C3-91E8-594940031CA2
-  publisher: kodjodevf
-  name: YuriReader
-  url: https://github.com/MenaHere/Yuri-Reader/
-  support_url: https://github.com/MenaHere/Yuri-Reader/
-  updates_url: https://github.com/MenaHere/Yuri-Reader/releases/
+  publisher: mangayomi-forked
+  name: Mangayomi Forked
+  url: https://github.com/mangayomi-forked/mangayomi-forked-legacy/
+  support_url: https://github.com/mangayomi-forked/mangayomi-forked-legacy/
+  updates_url: https://github.com/mangayomi-forked/mangayomi-forked-legacy/releases/
+  # The app's own icon: without it the installer showed inno_bundle's.
+  installer_icon: windows/runner/resources/app_icon.ico
   languages:
     - english
     - french

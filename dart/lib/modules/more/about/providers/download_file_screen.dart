@@ -1,19 +1,29 @@
 import 'dart:async';
 import 'dart:developer';
+import 'dart:ffi';
 import 'dart:io';
 
-import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/foundation.dart';
-import 'package:flutter/material.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:http/http.dart' as http;
 import 'package:yuri_reader/providers/l10n_providers.dart';
+import 'package:yuri_reader/utils/app_version.dart';
 import 'package:yuri_reader/utils/platform_utils.dart';
-import 'package:package_info_plus/package_info_plus.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
-import 'package:url_launcher/url_launcher.dart';
+import 'package:yuri_reader/services/external_browser.dart';
+
+/// The ABI name an APK file name carries, for the process that is running.
+/// Preferred over the device's full list because a split APK is installed for
+/// the process ABI, so that is the one its update must carry.
+const _abiNames = {
+  Abi.androidArm: 'armeabi-v7a',
+  Abi.androidArm64: 'arm64-v8a',
+  Abi.androidIA32: 'x86',
+  Abi.androidX64: 'x86_64',
+};
 
 class DownloadFileScreen extends ConsumerStatefulWidget {
   final (String, String, String, List<dynamic>, String) updateAvailable;
@@ -30,31 +40,12 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
   bool _isDownloading = false;
   bool _isInstalling = false;
   String? _errorMessage;
-  String _currentVersion = '';
+  final String _currentVersion = appVersion;
 
   http.StreamedResponse? _response;
   final List<int> _bytes = [];
   StreamSubscription<List<int>>? _subscription;
   final ScrollController _changelogScrollController = ScrollController();
-
-  @override
-  void initState() {
-    super.initState();
-    _loadCurrentVersion();
-  }
-
-  Future<void> _loadCurrentVersion() async {
-    try {
-      final info = await PackageInfo.fromPlatform();
-      if (mounted) {
-        setState(() {
-          _currentVersion = info.version;
-        });
-      }
-    } catch (error) {
-      debugPrint('[About] could not read the current version: $error');
-    }
-  }
 
   @override
   void dispose() {
@@ -408,8 +399,6 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
       });
 
       try {
-        final deviceInfo = DeviceInfoPlugin();
-        final androidInfo = await deviceInfo.androidInfo;
         String apkUrl = '';
         final apks = updateAvailable.$4
             .whereType<String>()
@@ -426,14 +415,14 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
 
         final candidateApks = filteredApks.isNotEmpty ? filteredApks : apks;
 
-        for (String abi in androidInfo.supportedAbis) {
+        final abi = _abiNames[Abi.current()];
+        if (abi != null) {
           for (final apk in candidateApks) {
-            if (apk.toLowerCase().contains(abi.toLowerCase())) {
+            if (apk.toLowerCase().contains(abi)) {
               apkUrl = apk;
               break;
             }
           }
-          if (apkUrl.isNotEmpty) break;
         }
         if (apkUrl.isEmpty && candidateApks.isNotEmpty) {
           apkUrl = candidateApks.first;
@@ -536,7 +525,7 @@ class _DownloadFileScreenState extends ConsumerState<DownloadFileScreen> {
   }
 
   Future<void> _launchInBrowser(Uri url) async {
-    if (!await launchUrl(url, mode: LaunchMode.externalApplication)) {
+    if (!await ExternalBrowser.open(url.toString())) {
       throw 'Could not launch $url';
     }
   }
