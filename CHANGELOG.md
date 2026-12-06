@@ -1,5 +1,17 @@
 # Yuri-Reader - Change Log
 
+## Unreleased
+
+### [2026-12-07]
+
+#### Fixed
+- Importing an existing Mangayomi install no longer stops at the first
+  extension record it cannot read: the library comes across and the app says
+  how many extensions were skipped, so they can be added again from the
+  repository list
+- Extension records are written in the layout every build reads back, so a
+  database keeps decoding after an update
+
 ## Version 0.7.3+1
 
 ### [2026-12-06]

@@ -61,6 +61,26 @@ bool mangayomiDownloadsExist() {
 /// open Isar environment. Used for the foreign Mangayomi database and for the
 /// live one when it is itself the Mangayomi database.
 Map<String, dynamic> _backupFromIsar(Isar db) {
+  // A single stored extension that cannot be decoded (written by an
+  // incompatible build) must not abort the whole import, so the ids are read
+  // without decoding and every row is then decoded on its own.
+  final extensions = <Map<String, dynamic>>[];
+  var extensionsSkipped = 0;
+  for (final id in db.sources
+      .filter()
+      .idIsNotNull()
+      .idProperty()
+      .findAllSync()) {
+    try {
+      final source = db.sources.getSync(id);
+      if (source != null) extensions.add(source.toJson());
+    } catch (e) {
+      extensionsSkipped++;
+      if (extensionsSkipped == 1) {
+        debugPrint('[MangayomiImport] could not read extension $id: $e');
+      }
+    }
+  }
   return <String, dynamic>{
     'version': '2',
     'manga': db.mangas
@@ -125,12 +145,8 @@ Map<String, dynamic> _backupFromIsar(Isar db) {
         .findAllSync()
         .map((e) => e.toJson())
         .toList(),
-    'extensions': db.sources
-        .filter()
-        .idIsNotNull()
-        .findAllSync()
-        .map((e) => e.toJson())
-        .toList(),
+    'extensions': extensions,
+    'extensions_skipped': extensionsSkipped,
     'customButtons': db.customButtons
         .filter()
         .idIsNotNull()
@@ -208,7 +224,17 @@ Future<bool> importMangayomiLibrary(
   }
 
   if (!context.mounted) return false;
-  return performMangayomiFolderImport(context, ref, backup);
+  final restored = await performMangayomiFolderImport(context, ref, backup);
+  final skipped = backup['extensions_skipped'] as int? ?? 0;
+  if (restored && skipped > 0 && context.mounted) {
+    // `onlyOne: false` so this does not replace the import result toast.
+    botToast(
+      'Could not read $skipped of the extensions; add the missing ones again '
+      'from the repository list.',
+      onlyOne: false,
+    );
+  }
+  return restored;
 }
 
 /// Recursively merges the Mangayomi downloads, mpv and local folders into the
