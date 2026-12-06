@@ -56,8 +56,16 @@ case "$args" in
   *--profile*) MODE="profile" ;;
 esac
 
-"$ROOT/.scripts/sync.sh" "$TARGET"
+# One command at a time in this checkout: preparing the tree wipes it, so a
+# second command starting while the first builds would delete the files it is
+# building from. The lock is held for the whole run, not just the preparation.
+exec 9>"$ROOT/.build.lock"
+if ! flock -w 3600 9; then
+  echo "error: timed out waiting for another build in this checkout" >&2
+  exit 1
+fi
 
+"$ROOT/.scripts/sync.sh" "$TARGET"
 cd "$OUT"
 if [ "$1" = "build" ]; then
   flutter "$@"

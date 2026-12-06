@@ -90,6 +90,15 @@ class TrackState extends _$TrackState {
         ).notifier,
       ),
       6 => MalSyncTracker(),
+      // The on-device tracker (#52). It takes a fresh id rather than the
+      // bridge's, and this switch is where that id has to be understood.
+      7 => widgetRef.read(
+        localTrackerProvider(
+          syncId: syncId,
+          itemType: itemType,
+          widgetRef: widgetRef,
+        ).notifier,
+      ),
       _ => throw Exception('Unsupported syncId: $syncId'),
     };
   }

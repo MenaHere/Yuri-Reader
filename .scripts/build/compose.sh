@@ -8,8 +8,9 @@
 #   1. copy upstream tree
 #   2. apply the fork's global renames (package name, rust lib, app id,
 #      binary names, display names) - matching exactly what the fork renamed
-#      and what it deliberately left alone (runtime strings, l10n, iOS/macOS)
+#      and what it deliberately left alone (runtime strings, iOS/macOS)
 #   3. overlay the dart files
+#   4. rename the brand inside the translation catalogues
 #
 # Usage: compose.sh [OUT_DIR]   (default: <repo>/.build/app)
 # Env:   SRC=<upstream tree>    (default: <repo>/dart/vendor/mangayomi)
@@ -70,6 +71,21 @@ sed -i -e 's/com\.mangayomi\.forked/com.mena.yurireader/g' \
   "$OUT/macos/Runner/Configs/AppInfo.xcconfig" \
   "$OUT/macos/Runner/Info.plist"
 
+# Windows version block: the display strings above went through the lowercase
+# rename, so the executable's properties read "yurireader" while every other
+# platform reads "YuriReader". Only these two lines are display text;
+# InternalName and OriginalFilename name the file itself and stay lowercase,
+# as does the binary name the build produces.
+RC_FILE="$OUT/windows/runner/Runner.rc"
+sed -i \
+  -e 's/VALUE "FileDescription", "yurireader"/VALUE "FileDescription", "YuriReader"/' \
+  -e 's/VALUE "ProductName", "yurireader"/VALUE "ProductName", "YuriReader"/' \
+  "$RC_FILE"
+if [ "$(grep -c 'VALUE "\(FileDescription\|ProductName\)", "YuriReader"' "$RC_FILE")" -ne 2 ]; then
+  echo "error: the windows version block no longer carries the display brand" >&2
+  exit 1
+fi
+
 # --- directory / file renames ----------------------------------------------
 # The package directory has been named both ways across upstream revisions.
 ANDROID_PKG=""
@@ -91,6 +107,25 @@ mv "$OUT/rust_builder/macos/rust_lib_mangayomi.podspec" \
 
 # --- bridge custom files ---------------------------------------------------
 rsync -a --exclude vendor "$ROOT/dart/." "$OUT/"
+
+# --- Pass 3: translation catalogues ----------------------------------------
+# The renames above leave l10n alone, so the first-run screen and the lock,
+# startup and error-report strings still call the app by the upstream name.
+# The catalogues get the same brand set as the display names, so every surface
+# a reader meets says the same thing. A catalogue string that carries a URL
+# must keep pointing where it points, so the rename refuses to run while the
+# brand sits inside one instead of quietly rewriting the link.
+if grep -rhi 'mangayomi' "$OUT"/lib/l10n/*.arb | grep -q '://'; then
+  echo "error: a catalogue string carries a URL containing the upstream brand" >&2
+  echo "       rename that string by hand; it must not follow the brand" >&2
+  exit 1
+fi
+# The committed gen-l10n output is renamed with them: the build regenerates it
+# from the catalogues anyway, but analysis and a grep of the tree see this copy.
+find "$OUT/lib/l10n" -type f \( -name "*.arb" -o -name "*.dart" \) -print0 \
+  | xargs -0 sed -i \
+    -e 's/mangayomi/yurireader/g' \
+    -e 's/Mangayomi/YuriReader/g'
 
 # Flutter 3.47 deprecated package:flutter/material.dart in favour of its own
 # package. The tree predates that move, and the SDK this builds with does not,

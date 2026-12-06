@@ -16,18 +16,14 @@ TARGET="${1:-linux}"
 
 mkdir -p "$ROOT/.build"
 
-# One build at a time: compose wipes the tree, so a second build running
-# concurrently deletes files out from under the first.
-exec 9>"$ROOT/.build.lock"
-if ! flock -n 9; then
-  echo "error: another build is already running in this checkout" >&2
-  exit 1
-fi
+# The entry point holds the checkout lock for the whole command, so preparation
+# must not try to take it again.
 
 pin="$(git -C "$ROOT/dart/vendor/mangayomi" rev-parse HEAD 2>/dev/null || echo unknown)"
 
 if [ -f "$STAMP" ] &&
    [ "$(sed -n 1p "$STAMP")" = "$pin" ] &&
+   [ -f "$OUT/pubspec.yaml" ] &&
    [ -z "$(find "$ROOT/dart" "$ROOT/.scripts" -newer "$STAMP" -type f -print -quit 2>/dev/null)" ]; then
   echo "sync: tree up to date ($pin)"
 else

@@ -112,6 +112,14 @@ TrackStatus toTrackStatus(TrackStatus status, ItemType itemType, int syncId) {
       "MAL-Sync",
       const Color.fromRGBO(69, 90, 100, 1),
     ),
+    // Kept on this device: no site behind it and no icon of its own, so the
+    // row draws a glyph the way MAL-Sync's does. Without this the default
+    // branch would name the on-device tracker "Trakt".
+    7 => (
+      "",
+      "Local",
+      const Color.fromRGBO(69, 90, 100, 1),
+    ),
     _ => (
       "assets/trackers_icons/tracker_trakt.webp",
       "Trakt",
@@ -131,7 +139,15 @@ TrackStatus toTrackStatus(TrackStatus status, ItemType itemType, int syncId) {
 Widget trackerIcon(int id, {double size = 30, double? imageHeight = 30}) {
   final iconPath = trackInfos(id).$1;
   if (iconPath.isEmpty) {
-    return Icon(Icons.sync_alt, size: size, color: Colors.white);
+    // The on-device tracker is not the sync layer: give the two glyph-only
+    // rows different marks so a sheet listing both tells them apart.
+    return Icon(
+      id == TrackerProviders.local.syncId
+          ? Icons.save_outlined
+          : Icons.sync_alt,
+      size: size,
+      color: Colors.white,
+    );
   }
   return Image.asset(iconPath, height: imageHeight);
 }
