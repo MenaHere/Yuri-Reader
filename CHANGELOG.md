@@ -1,5 +1,12 @@
 # Yuri-Reader - Change Log
 
+## Version 0.7.3+1
+
+### [2026-12-06]
+
+#### Bot
+- Synced 0 commits from [mangayomi](https://github.com/m-misc/mangayomi-upstream), 13 commits from [malsync](https://github.com/MALSync/MALSync)
+
 ## Version 0.7.3
 
 ### [2026-10-04]
