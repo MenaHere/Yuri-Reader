@@ -37,14 +37,23 @@ with open(dst) as f:
 c = re.sub(r'^name: mangayomi$', 'name: yuri_reader', c, flags=re.M)
 c = re.sub(r'^version: .+$', f'version: {cur_ver}', c, flags=re.M)
 c = c.replace('rust_lib_mangayomi', 'rust_lib_yuri_reader')
-c = re.sub(r'^  name: Mangayomi$', '  name: YuriReader', c, flags=re.M)
-c = c.replace('https://github.com/kodjodevf/mangayomi/', 'https://github.com/MenaHere/Yuri-Reader/')
+c = re.sub(r'^  name: Mangayomi( Forked)?$', '  name: YuriReader', c, flags=re.M)
+for upstream in ('https://github.com/kodjodevf/mangayomi/',
+                 'https://github.com/mangayomi-forked/mangayomi-forked-legacy/'):
+    c = c.replace(upstream, 'https://github.com/MenaHere/Yuri-Reader/')
+c = c.replace('publisher: mangayomi-forked', 'publisher: MenaHere')
 
 # Re-add the yuri-sync asset (upstream has no such asset); keep the fork's
 # original position (between trackers_icons and app_icons) so the sync is
 # idempotent when the submodule has not moved.
 if 'assets/yuri-sync/' not in c:
     c = c.replace('    - assets/trackers_icons/\n', '    - assets/trackers_icons/\n    - assets/yuri-sync/\n', 1)
+
+# The update check reads the installed version; the fork dropped the package
+# when it switched to a compile-time constant.
+if 'package_info_plus:' not in c:
+    c = c.replace('  flutter:\n    sdk: flutter\n',
+                  '  flutter:\n    sdk: flutter\n  package_info_plus: ^10.2.2\n', 1)
 
 with open(dst, 'w') as f:
     f.write(c)

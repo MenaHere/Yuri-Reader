@@ -56,11 +56,15 @@ find "$OUT" -type f \
     -e 's/com\.mangayomi\.forked/com.mena.yurireader/g' \
     -e 's/com\.kodjodevf\.mangayomi/com.mena.yurireader/g' \
     -e 's/mangayomi_rust/yuri_reader_rust/g' \
+    -e 's/Mangayomi Forked/YuriReader/g' \
+    -e 's/mangayomi forked/yurireader/g' \
     -e 's/mangayomi/yurireader/g' \
     -e 's/Mangayomi/YuriReader/g'
 
 # ios/macos display-name files (the fork renamed these, kept the rest as-is)
-sed -i -e 's/com\.kodjodevf\.mangayomi/com.mena.yurireader/g' \
+sed -i -e 's/com\.mangayomi\.forked/com.mena.yurireader/g' \
+  -e 's/com\.kodjodevf\.mangayomi/com.mena.yurireader/g' \
+  -e 's/Mangayomi Forked/YuriReader/g' -e 's/mangayomi forked/yurireader/g' \
   -e 's/mangayomi/yurireader/g' -e 's/Mangayomi/YuriReader/g' \
   "$OUT/ios/Runner/Info.plist" \
   "$OUT/macos/Runner/Configs/AppInfo.xcconfig" \
