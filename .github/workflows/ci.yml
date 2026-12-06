@@ -2,14 +2,14 @@
 name: ci
 
 # Pure CI: verifies the composed app analyzes cleanly on every human push to
-# main. It never builds and never touches a release. The release workflow
-# (release.yml) is triggered by the same push and does the build + release for
-# every platform, gated on the changelog. Bot sync commits are skipped (see the
-# job condition below); upstream-sync runs its own release.
+# dev. It never builds and never touches a release: release.yml has no push
+# trigger and only builds when upstream-sync asks it to (or by hand). Bot sync
+# commits are skipped (see the job condition below); upstream-sync runs its own
+# analysis and release.
 
 on:
   push:
-    branches: [main]
+    branches: [dev]
     paths-ignore:
       - 'CHANGELOG.md'
       - 'README.md'

@@ -2,22 +2,16 @@
 name: release
 
 # Builds every platform and attaches all assets to the release for the current
-# version. Triggers on a push to main and can also be called by upstream-sync.yml
-# (after a sync). A release is created/updated only when the changelog's newest
-# section is a released `## Version X.Y.Z`; while it is `## Unreleased`, the
-# gate job reports publish=false and nothing is built or released.
+# version. It has no push trigger: upstream-sync.yml calls it with the commit a
+# sync produced, and it can also be dispatched by hand. A release is
+# created/updated only when the changelog's newest section is a released
+# `## Version X.Y.Z`; while it is `## Unreleased`, the gate job reports
+# publish=false and nothing is built or released.
 #
 # build-linux and build-android run in parallel; the release job waits for both,
 # attaches their assets, then builds and deploys the Flatpak.
 
 on:
-  push:
-    branches: [main]
-    paths-ignore:
-      - 'CHANGELOG.md'
-      - 'README.md'
-      - '.package/README.md'
-      - .github/workflows/upstream-sync.yml
   workflow_call:
     inputs:
       linux:
@@ -37,7 +31,7 @@ on:
         type: string
         default: ''
       ref:
-        description: Git ref to build from (defaults to the ref that triggered the run)
+        description: Git ref to build from (defaults to the branch this run starts from)
         type: string
         default: ''
       replace:
@@ -111,8 +105,8 @@ jobs:
             version="$(sed -n 's/^version: //p' dart/pubspec.yaml)"
           fi
           # Normalize the platform flags to literal true/false strings: an
-          # absent input (push, or release.yml dispatched by hand) means
-          # "selected"; only an explicit false means "not selected".
+          # absent input (release.yml dispatched by hand) means "selected";
+          # only an explicit false means "not selected".
           norm() { if [ "$1" = "false" ]; then echo false; else echo true; fi; }
           {
             echo "publish=$publish"

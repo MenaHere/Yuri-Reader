@@ -42,19 +42,22 @@ entry.ps1                      Windows wrapper around entry.sh
 
 ## Workflows (release and CI are separate)
 
-- **`ci.yml`** (push to main) is pure CI: it composes the app and runs
+- **`ci.yml`** (push to `dev`) is pure CI: it composes the app and runs
   `flutter analyze` on every human push and never touches a release. Bot sync
   commits are skipped.
 - **`release.yml`** builds every platform (Linux + Android + Flatpak) and
-  attaches the assets to the release. It runs on a push to main, can be called
-  (`workflow_call`), and can be dispatched by hand. A `gate` job decides: a
-  release is created/updated only when the changelog's newest section is a
-  released `## Version X.Y.Z`, unless a `version` input names one. Its
-  `workflow_call` inputs are `linux` / `android` / `flatpak` (which platforms to
-  build), `version` (publish under this version), `ref` (build a different ref)
-  and `replace` (overwrite existing assets). Linux and Android build in
-  parallel; `release` attaches their assets; `flatpak` runs after `release` and
-  republishes the Pages remote. Callers pass secrets with `secrets: inherit`.
+  attaches the assets to the release. It does not run on a branch push: the
+  sync asks for a build of the commit it promoted, and it can also be called
+  (`workflow_call`) and dispatched by hand. The `release` line it builds carries
+  no commits of its own and only ever points at a commit already on `dev`. A
+  `gate` job decides: a release is created/updated only when the changelog's
+  newest section is a released `## Version X.Y.Z`, unless a `version` input
+  names one. Its `workflow_call` inputs are `linux` / `android` / `flatpak`
+  (which platforms to build), `version` (publish under this version), `ref`
+  (build a different ref) and `replace` (overwrite existing assets). Linux and
+  Android build in parallel; `release` attaches their assets; `flatpak` runs
+  after `release` and republishes the Pages remote. Callers pass secrets with
+  `secrets: inherit`.
 - **`pack.yml`** is the manual dispatcher: tick `linux` / `android` / `flatpak`,
   optionally name a `version` and a `ref`, and tick `replace` to overwrite that
   release's assets. It calls `release.yml` with those inputs, so a Linux-only
@@ -64,12 +67,16 @@ entry.ps1                      Windows wrapper around entry.sh
   dependency manifests (`.scripts/build/sync-deps.sh` copies mangayomi's pubspec.yaml
   and re-applies the 6 fork substitutions: name, version, rust_lib name,
   yuri-sync asset, app name, repo URLs) -> `flutter analyze` as the green/red
-  gate -> changelog -> commit `BotYYYYMMDDnnn` -> push -> then calls
-  `release.yml` (`secrets: inherit`) to build and release all platforms when it
-  made a release. The changelog step branches on the newest section first:
-  when it is already a version (`## Version X`), the sync bumps the next build
-  number and releases; when it is `## Unreleased`, the sync is recorded under a
-  fresh `#### Bot` heading in that section and nothing is bumped or released (a
-  pending `## Unreleased` may be a major human release - never ship it as a
-  `+1`). A no-op run (no upstream updates and not forced) does not call
-  `release.yml` at all.
+  gate -> changelog -> commit `BotYYYYMMDDnnn` -> push to `dev`. Both
+  submodules are bumped: the app only to a newer release's exact commit, the
+  tracker to its branch head. A separate step then runs on every run, sync or
+  not: when dev's tip pins exactly the newest app release and its newest
+  changelog section is a version that is not released yet, `release` moves to
+  that commit and the build is requested for it. The
+  changelog step branches on the newest section first: when it is already a
+  version (`## Version X`), the sync bumps the next build number and releases;
+  when it is `## Unreleased`, the sync is recorded under a fresh `#### Bot`
+  heading in that section and nothing is bumped or released (a pending
+  `## Unreleased` may be a major human release - never ship it as a `+1`). A
+  no-op run (no upstream updates and not forced) does not publish a release at
+  all.
